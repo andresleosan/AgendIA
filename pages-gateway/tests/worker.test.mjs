@@ -16,7 +16,7 @@ test('commercial API and dynamic UI reach their independent services', async () 
     assert.equal(response.status, 200, path);
     assert.equal(await response.text(), 'api', path);
   }
-  for (const path of ['/', '/dashboard', '/b/demo-shop', '/team/b_demo', '/_next/static/chunks/demo.js']) {
+  for (const path of ['/', '/dashboard', '/dashboard/reminders', '/b/demo-shop', '/team/b_demo', '/_next/static/chunks/demo.js']) {
     assert.equal(await (await handleRequest(request(path), env)).text(), 'ui', path);
   }
 });
@@ -109,6 +109,36 @@ test('accepts encoded Next chunk filenames but not encoded route or traversal co
     assert.equal(await (await handleRequest(request(path), environment())).text(), 'ui');
   }
   for (const path of ['/_next/static/%252e%252e/api/admin.js', '/_next/static/a%2f..%2f..%2fapi/admin.js', '/_next%2fstatic/demo.js']) {
+    assert.equal((await handleRequest(request(path), environment(forbidden, forbidden))).status, 404);
+  }
+});
+
+test('forwards only the contracted reminder and booking rule methods to Sarin', async () => {
+  const base = '/api/businesses/b_demo/';
+  const headers = { Origin: origin, Authorization: 'Bearer synthetic' };
+  const api = environment(async upstream => {
+    assert.equal(upstream.headers.get('Authorization'), headers.Authorization);
+    assert.equal(upstream.headers.get('Origin'), origin);
+    return new Response(upstream.method + ' ' + upstream.url);
+  }, forbidden);
+  for (const [path, allowed] of [
+    ['external-reminders/settings', ['GET', 'PATCH']],
+    ['external-reminders/preference', ['GET', 'PUT']],
+    ['external-reminders/status?appointmentId=demo', ['GET']],
+    ['booking-time-rules', ['GET', 'PUT']],
+    ['booking-time-rules/summary', ['GET']],
+  ]) {
+    for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE']) {
+      const req = request(base + path, { method, headers });
+      if (allowed.includes(method)) {
+        assert.equal(await (await handleRequest(req, api)).text(), method + ' ' + req.url);
+      } else {
+        assert.equal((await handleRequest(req, environment(forbidden, forbidden))).status, 404);
+      }
+    }
+  }
+  for (const path of ['/api/internal/external-reminders/run', base + 'external-reminders/run',
+    base + 'booking-time-rules/internal', '/dashboard/reminders/run']) {
     assert.equal((await handleRequest(request(path), environment(forbidden, forbidden))).status, 404);
   }
 });

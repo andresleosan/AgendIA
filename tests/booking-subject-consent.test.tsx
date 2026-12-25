@@ -34,3 +34,11 @@ it('withdrawal stays closed across stale refresh and reuses its uncertain reques
   vi.mocked(apiFetch).mockResolvedValueOnce({ ...initial, revision: 2 }); await act(async () => controller.revoke());
   expect(vi.mocked(apiFetch).mock.calls.filter(call => call[1]?.method === 'POST').at(-1)![1]?.body).toBe(body);
 });
+it('preserves withdrawal but cannot accept without current documents', async () => {
+  vi.mocked(apiFetch).mockResolvedValue({ ...initial, active: true, documents: null });
+  await act(async () => { renderer = create(createElement(Harness)); });
+  expect(renderer!.root.findAllByType('form')).toHaveLength(0);
+  expect(renderer!.root.findAllByType('button').some(button => button.children.includes('Retirar autorización de esta reserva'))).toBe(true);
+  await act(async () => controller.accept({ dataAuthorized: true, sensitiveDataAuthorized: true, representationDeclared: true }));
+  expect(vi.mocked(apiFetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});

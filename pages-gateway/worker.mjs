@@ -24,6 +24,9 @@ const rules = [
   ['POST', appointment + '/owner-reschedule/(?:availability|proposals)'],
   ['GET', business + '/(?:booking-policy|factual-faq(?:/' + ID + ')?|operation-summary|reminders|team|waitlist/offer)'],
   ['GET PATCH', business + '/(?:booking-declaration|client-policy)'],
+  ['GET', business + '/(?:booking-time-rules/summary|external-reminders/status)'],
+  ['GET PUT', business + '/(?:booking-time-rules|external-reminders/preference)'],
+  ['GET PATCH', business + '/external-reminders/settings'],
   ['GET PUT', business + '/(?:resource-schedules|factual-faq-settings)'],
   ['POST', business + '/(?:appointments/query|availability(?:/next)?|booking-proposals|reschedule/(?:availability|proposals)|reminders/seen|waitlist/cancel)'],
   ['PATCH', business + '/(?:reminders/preference|team/' + ID + ')'],
@@ -58,7 +61,7 @@ export function isUiRequest(request) {
     const sources = url.searchParams.getAll('url');
     return sources.length === 1 && safePath(sources[0]) && /^\/brand\/[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|svg)$/.test(sources[0]);
   }
-  return /^\/(?:dashboard(?:\/(?:onboarding|billing|faq|qr-kit|reports|schedule|team|waitlist))?|team(?:\/[A-Za-z0-9_-]{1,128})?|b\/[a-z0-9]+(?:-[a-z0-9]+)*|soporte|privacidad|terminos|ayuda)?\/?$/.test(path)
+  return /^\/(?:dashboard(?:\/(?:onboarding|billing|faq|qr-kit|reminders|reports|schedule|team|waitlist))?|team(?:\/[A-Za-z0-9_-]{1,128})?|b\/[a-z0-9]+(?:-[a-z0-9]+)*|soporte|privacidad|terminos|ayuda)?\/?$/.test(path)
     || /^\/(?:_next\/static|brand|fonts)\/[A-Za-z0-9_./-]+\.(?:js|css|woff2?|ttf|png|jpe?g|webp|svg|ico|txt)$/.test(path)
     || /^\/(?:favicon\.(?:ico|png)|apple-touch-icon\.png|(?:sarin|agendia)-[a-z0-9-]+\.(?:svg|png|ico)|robots\.txt|sitemap\.xml|manifest\.webmanifest)$/.test(path);
 }

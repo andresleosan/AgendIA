@@ -66,8 +66,8 @@ export function OwnerConfigurationWorkspace({ business: _business, capability, p
   const issues = session.issues.length ? session.issues : localIssues;
   const issuesKey = JSON.stringify(issues);
   const externalFingerprint = session.external ? configurationFingerprint(session.external) : undefined;
-  const blocked = busy || writeBlocked || !policyReady || !capability || !consentActive;
-  const health = capability?.dataMode === 'health';
+  const blocked = busy || writeBlocked || !consentActive;
+  const assistantAvailable = policyReady && capability?.dataMode === 'general' && Boolean(assistant);
   useEffect(() => { setAssistantOpen(false); title.current?.focus(); }, [section]);
   useEffect(() => { setReviewExternal(false); setReviewedExternal(undefined); }, [externalFingerprint]);
   useEffect(() => { if (issues.length && issues[0].section !== section) controller.go(issues[0].section); }, [issuesKey]); // Reveal a new validation result before attempting focus.
@@ -83,7 +83,7 @@ export function OwnerConfigurationWorkspace({ business: _business, capability, p
   }, [section, issuesKey]);
   const navigate = (next: OwnerConfigurationSection) => { setAssistantOpen(false); setLocalIssues([]); controller.go(next); };
   const continueStep = () => {
-    if (blocked || !capability) return;
+    if (blocked) return;
     const found = validateOwnerConfiguration(draft, capability, section);
     setLocalIssues(found);
     if (found.length) return;
@@ -91,7 +91,7 @@ export function OwnerConfigurationWorkspace({ business: _business, capability, p
     else controller.go(steps[steps.indexOf(section) + 1] ?? 'review');
   };
   const save = () => {
-    if (blocked || !controller.canSave || !capability) return;
+    if (blocked || !controller.canSave) return;
     const found = validateOwnerConfiguration(draft, capability);
     setLocalIssues(found);
     if (!found.length) controller.save(reviewedExternal);
@@ -107,8 +107,8 @@ export function OwnerConfigurationWorkspace({ business: _business, capability, p
     {session.external && !session.pendingCommand && <section className="space-y-3 rounded-xl border border-sarin-line p-4" aria-label="Actualización externa"><p>La configuración publicada cambió en otra vista. Revisa las diferencias antes de guardar</p><div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={blocked} onClick={() => setConfirmLoad(true)}>Cargar la configuración actual</button><button type="button" className={buttonClass} disabled={blocked} onClick={() => setReviewExternal(true)}>Conservar mi borrador y revisar diferencias</button></div>{confirmLoad && <div><p>Se descartarán los cambios de configuración de esta visita.</p><button type="button" className={buttonClass} disabled={blocked} onClick={() => { controller.loadExternal(); setConfirmLoad(false); }}>Descartar borrador y cargar configuración actual</button><button type="button" className={buttonClass} onClick={() => setConfirmLoad(false)}>Continuar editando</button></div>}{reviewExternal && <><ConfigurationDifferences differences={configurationDifferences(session.external, draft)} /><button type="button" className={buttonClass} disabled={blocked} onClick={() => { setReviewedExternal(externalFingerprint); controller.review(); }}>He revisado las diferencias</button></>}</section>}
     {issues.length > 0 && <div ref={errorSummary} tabIndex={-1} role="alert" className="rounded-xl border border-rose-200 p-3 text-sm text-rose-700"><p>Revisa estos campos antes de continuar:</p><ul>{issues.map((issue, index) => <li key={`${issue.path}-${index}`}><button type="button" className="min-h-11 text-left underline" onClick={() => controller.go(issue.section)}>{issue.message}</button></li>)}</ul></div>}
     {configured && <nav aria-label="Secciones de Mi negocio" className="flex flex-wrap gap-2">{([['identity', 'Datos y contactos'], ['resources', 'Servicios y recursos'], ['schedule', 'Horarios'], ['assistant', 'Cómo responde Sarin'], ['logo', 'Logo']] as const).map(([target, label]) => <button type="button" key={target} className={buttonClass} aria-current={section === target ? 'page' : undefined} onClick={() => navigate(target)}>{label}</button>)}</nav>}
-    {section === 'summary' && !configured && <section className="space-y-4 rounded-2xl border border-sarin-line bg-sarin-paper p-5"><p>Ten a mano el nombre, WhatsApp, servicios, personas o estaciones y horarios de atención.</p><div className="flex flex-wrap gap-3"><button type="button" className={buttonClass} disabled={blocked} onClick={() => navigate('identity')}>Configurar manualmente</button>{policyReady && capability && !health && <button type="button" className={buttonClass} disabled={blocked} onClick={() => setAssistantOpen(true)}>Preparar con Sarin</button>}</div></section>}
-    {assistantOpen && policyReady && capability && !health ? <section className="space-y-3"><button type="button" className={buttonClass} onClick={() => { setAssistantOpen(false); if (section === 'summary') controller.go('identity'); }}>Volver a la configuración manual</button>{assistant}</section> : <>
+    {section === 'summary' && !configured && <section className="space-y-4 rounded-2xl border border-sarin-line bg-sarin-paper p-5"><p>Ten a mano el nombre, WhatsApp, servicios, personas o estaciones y horarios de atención.</p><div className="flex flex-wrap gap-3"><button type="button" className={buttonClass} disabled={blocked} onClick={() => navigate('identity')}>Configurar manualmente</button>{assistantAvailable && <button type="button" className={buttonClass} disabled={blocked} onClick={() => setAssistantOpen(true)}>Preparar con Sarin</button>}</div></section>}
+    {assistantOpen && assistantAvailable ? <section className="space-y-3"><button type="button" className={buttonClass} onClick={() => { setAssistantOpen(false); if (section === 'summary') controller.go('identity'); }}>Volver a la configuración manual</button>{assistant}</section> : <>
       {section === 'summary' && configured && <ConfigurationSummary draft={draft} />}
       {section !== 'summary' && section !== 'logo' && <form noValidate aria-label="Datos de tu negocio" onSubmit={event => { event.preventDefault(); if (section === 'review') save(); else continueStep(); }} className="space-y-5 rounded-2xl border border-sarin-line bg-sarin-paper p-4 sm:p-5">
         <h2 ref={title} tabIndex={-1} className="text-xl font-semibold">{!configured && ['resources', 'services', 'schedule'].includes(section) ? `Tu agenda · ${labels[section]}` : !configured && section === 'identity' ? 'Tu negocio' : labels[section]}</h2>
@@ -116,9 +116,10 @@ export function OwnerConfigurationWorkspace({ business: _business, capability, p
         {section === 'schedule' && configured && <a href="/dashboard/schedule" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-sarin-blue underline">Turnos y cierres (abre en otra pestaña; tu borrador se conserva aquí)</a>}
         {configured && (section === 'resources' || section === 'services') && <nav aria-label="Servicios y recursos" className="flex flex-wrap gap-2"><button type="button" className={buttonClass} aria-current={section === 'resources' ? 'page' : undefined} onClick={() => navigate('resources')}>Personas o estaciones</button><button type="button" className={buttonClass} aria-current={section === 'services' ? 'page' : undefined} onClick={() => navigate('services')}>Servicios</button></nav>}
         {section === 'review' ? <><ConfigurationSummary draft={draft} /><p className="text-sm font-medium">Al guardar, estos datos aparecerán en tu página de reservas</p><p className="text-sm text-sarin-muted">Se guarda toda la configuración. Una edición simultánea desde otra vista puede sobrescribirse.</p><button type="button" className={buttonClass} onClick={() => navigate('assistant')}>Cómo responde Sarin</button><button type="submit" className={buttonClass} disabled={blocked || !controller.canSave || Boolean(session.external && reviewedExternal !== externalFingerprint)}>{reviewedExternal ? 'Guardar mi configuración completa sobre la actual' : 'Guardar configuración'}</button></> : <>
-          {policyReady && capability ? <OwnerConfigurationFields section={section} draft={draft} capability={capability} configured={configured} disabled={blocked} issues={issues} onChange={next => { if (!blocked) controller.change(next); }} /> : <Notice>Comprobando las opciones de configuración…</Notice>}
+          <OwnerConfigurationFields section={section} draft={draft} capability={capability} configured={configured} disabled={blocked} issues={issues} onChange={next => { if (!blocked) controller.change(next); }} />
+          {!policyReady && !capability && <Notice>Comprobando las opciones de reserva…</Notice>}
           {section === 'assistant' && policyReady && capability && assistantScope}
-          {section === 'assistant' && policyReady && capability && !health && <button type="button" className={buttonClass} disabled={blocked} onClick={() => setAssistantOpen(true)}>Preparar con Sarin</button>}
+          {section === 'assistant' && assistantAvailable && <button type="button" className={buttonClass} disabled={blocked} onClick={() => setAssistantOpen(true)}>Preparar con Sarin</button>}
           {!configured && steps.includes(section) && <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} onClick={() => navigate(section === 'identity' ? 'summary' : steps[steps.indexOf(section) - 1])}>Atrás</button><button type="button" className={buttonClass} disabled={blocked} onClick={continueStep}>Continuar</button></div>}
         </>}
         {section !== 'review' && <button type="button" className={buttonClass} disabled={blocked} onClick={controller.review}>Revisar cambios</button>}

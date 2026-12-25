@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repository": "andresleosan/AgendIA",
-  "revision": 55,
+  "revision": 56,
   "currentTaskId": "AG-CLOUD",
   "tasks": [
     {
@@ -380,8 +380,9 @@
       "title": "Completar el aprovisionamiento aislado de AgendIA",
       "dependsOn": [],
       "acceptance": "Con autorización específica comprobar D1 agendia-data, R2 agendia-files y un proyecto Firebase propio, vacíos de datos comerciales. Verificar el emisor, permisos y destinos de prueba para agendia-api y agendia-web. No reutilizar cuentas, copiar datos ni cambiar el tráfico de producción.",
-      "status": "in_progress",
-      "context": "D1 y R2 propios creados. Firebase pendiente por cuota de proyectos. Retomar cuando haya capacidad o un proyecto propio vacío y autorizado. El desarrollo local puede continuar."
+      "status": "needs_input",
+      "context": "D1 y R2 propios creados. Firebase pendiente por cuota de proyectos. Retomar cuando haya capacidad o un proyecto propio vacío y autorizado. El desarrollo local puede continuar.",
+      "resume": "25 de diciembre de 2026. Google Cloud confirmó en Proyecto nuevo que la cuenta alcanzó su límite. No se identificó un proyecto Firebase propio de AgendIA. En Cloudflare se verificaron por lectura D1 agendia-data sin tablas de usuario y R2 agendia-files con 0 objetos. agendia-web tiene despliegues previos y agendia-api todavía no existe en la cuenta. Pasaron 21 pruebas locales del Worker y 4 de identidad y permisos simulados. Falta ampliar la cuota o autorizar un proyecto vacío y exclusivo, y verificar el emisor, los permisos y los destinos de prueba reales. No se creó infraestructura, no se importaron datos y no se publicó. Antes de reanudar, conciliar el avance local con el origen sin activar un despliegue no autorizado."
     },
     {
       "id": "AG-MIGRATE",

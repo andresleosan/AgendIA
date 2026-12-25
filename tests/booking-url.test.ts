@@ -24,3 +24,15 @@ describe('canonical printed booking URL', () => {
     }
   });
 });
+
+it('pins the independent QR and booking URL to the dedicated Pages project', async () => {
+  vi.stubEnv('AGENDIA_FIREBASE_PROJECT_ID', 'agendia-als');
+  vi.resetModules();
+  const booking = await import('@/lib/server/booking-url');
+  expect(booking.AGENDIA_PUBLIC_ORIGIN).toEqual('https://agendia-als.pages.dev');
+  expect(booking.getCanonicalBookingUrl('barberia-norte', booking.AGENDIA_PUBLIC_ORIGIN)).toBe('https://agendia-als.pages.dev/b/barberia-norte');
+  for (const origin of ['https://agendia-app.pages.dev', 'https://sarinbotsaas.pages.dev', 'https://preview.agendia-als.pages.dev']) {
+    expect(() => booking.getCanonicalBookingUrl('barberia-norte', origin)).toThrow();
+  }
+  vi.resetModules();
+});

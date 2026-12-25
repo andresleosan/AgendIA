@@ -11,6 +11,7 @@ allowBuilds:
   fsevents@2.3.3: true
   protobufjs@7.6.6: true
   workerd@1.20261006.1: true
+  workerd@1.20261217.1: true
 
 # Preserve the security overrides already verified with npm.
 overrides:

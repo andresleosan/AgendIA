@@ -1,4 +1,5 @@
 import "server-only";
+import { workerCredential } from "./worker-credential";
 import {
   applicationDefault,
   cert,
@@ -32,8 +33,8 @@ function getAdminApp() {
   const credentialMode = emulator
     ? "emulator"
     : process.env.FIREBASE_ADMIN_CREDENTIAL_MODE || "cert";
-  if (!emulator && !["cert", "adc"].includes(credentialMode))
-    throw new Error("El modo de credenciales Firebase Admin debe ser cert o adc.");
+  if (!emulator && !["cert", "adc", "worker-oidc"].includes(credentialMode))
+    throw new Error("El modo de credenciales Firebase Admin no es válido.");
   const clientEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL;
   const privateKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY?.replace(
     /\\n/g,
@@ -43,6 +44,8 @@ function getAdminApp() {
     throw new Error(
       "Configura ADC sin FIREBASE_ADMIN_CLIENT_EMAIL ni FIREBASE_ADMIN_PRIVATE_KEY.",
     );
+  if (credentialMode === "worker-oidc" && (!independent || projectId !== "agendia-als" || clientEmail || privateKey || process.env.GOOGLE_APPLICATION_CREDENTIALS))
+    throw new Error("La identidad federada solo está disponible en AgendIA independiente.");
   const connections = (state.__sarinAdminConnections ??= new WeakMap());
   const fingerprint = JSON.stringify({
     projectId,
@@ -75,7 +78,9 @@ function getAdminApp() {
     return app;
   }
   let credential;
-  if (credentialMode === "adc") {
+  if (credentialMode === "worker-oidc") {
+    credential = workerCredential();
+  } else if (credentialMode === "adc") {
     credential = applicationDefault();
   } else {
     if (!clientEmail || !privateKey)

@@ -1,15 +1,23 @@
-# Host de interfaz AgendIA
+# Workers privados de AgendIA
 
-`wrangler.jsonc` publica exclusivamente `agendia-web`, con entrypoint `src/agendia-ui.ts`, binding `AGENDIA_UI` y Container `AgendiaWeb`. Usa una instancia `basic`, duerme tras dos minutos y mantiene observabilidad desactivada. No hay D1, R2, WIF, AI, cron ni secretos de aplicación en este host.
+Cada sitio de Pages usa su propio Worker de interfaz. Las configuraciones de esta tabla son relativas a la carpeta `cloudflare/`.
 
-Pages `agendia-app` tiene dos service bindings: `AGENDIA_WEB` para esta interfaz y `SARIN_API` para el backend central existente. La interfaz rechaza todas las API, la administración y el issuer antes de iniciar el contenedor. El gateway conserva el ID token Firebase y el origen real; las decisiones de autorización y negocio siguen en la API central.
+| Sitio de Pages | Worker | Configuración | Función |
+| --- | --- | --- | --- |
+| `agendia-als` | `agendia-web-als` | `wrangler.agendia-web.jsonc` | Interfaz y panel protegido en `/admin/agendia` |
+| `agendia-als` | `agendia-api` | `wrangler.agendia-api.jsonc` | API con Firebase `agendia-als`, D1 `agendia-data` y R2 `agendia-files` |
+| `agendia-app` | `agendia-web` | `wrangler.jsonc` | Interfaz de transición conectada por Pages al servicio anterior |
 
-Los archivos Sarin heredados fuera de `agendia-ui.ts` y `agendia-router.ts` se conservan como referencia de las pruebas de contrato. No son el entrypoint desplegado ni reciben recursos. `scripts/release.mjs` está deshabilitado en esta aplicación.
+Las dos interfaces usan `src/agendia-ui.ts` con instancias distintas del contenedor `AgendiaWeb`. Solo reciben los cuatro valores públicos de Firebase de su proyecto al compilar la imagen. El Worker independiente valida el origen configurado en `AGENDIA_PUBLIC_ORIGIN`. La configuración de transición mantiene su origen predeterminado. Los dos perfiles rechazan rutas de API antes de iniciar la interfaz.
+
+El perfil independiente de Pages enlaza `AGENDIA_WEB` a `agendia-web-als` y `AGENDIA_API` a `agendia-api`. El gateway conserva el origen y el token de Firebase. Solo la API recibe secretos en tiempo de ejecución y valida permisos. Consulta los [requisitos para activar el perfil independiente](../docs/independencia.md).
+
+La API usa `worker-oidc` para Firebase Admin. El binding [OIDC de Cloudflare](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) fija la audiencia del proveedor de Google. Solo el contenedor privado de la API puede solicitar una credencial temporal mediante un POST vacío a `http://agendia-data.internal/identity`. No guardes credenciales de Google en la imagen ni en las variables del Worker.
+
+Para probar los tres Workers desde la raíz del repositorio sin publicar ni migrar datos, ejecuta lo siguiente.
 
 ```sh
-pnpm --filter agendia-cloudflare-host run types
 pnpm --filter agendia-cloudflare-host run check
-node scripts/deploy-agendia.mjs
 ```
 
-El último comando valida sin publicar. El despliegue concreto usa `--deploy` desde un `main` limpio de AgendIA y requiere las cuatro variables públicas Firebase. No ejecutar despliegues de recuperación o migraciones heredadas desde este repositorio. La [guía principal](../README.md) detalla los destinos y la activación.
+`node scripts/deploy-agendia.mjs` sin argumentos valida exclusivamente la transición. Evita su opción `--deploy` al trabajar en la aplicación independiente. Las migraciones propias están en `migrations-agendia/`. Las tareas de recuperación y migraciones heredadas no se ejecutan desde este repositorio.

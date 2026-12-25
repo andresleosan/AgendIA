@@ -1,5 +1,5 @@
 export const PUBLIC_ORIGIN = 'https://agendia-app.pages.dev';
-const PUBLIC_HOST = 'agendia-app.pages.dev';
+export const INDEPENDENT_ORIGIN = 'https://agendia-als.pages.dev';
 const ID = '[A-Za-z0-9_-]{1,128}';
 const SLUG = '[a-z0-9]+(?:-[a-z0-9]+)*';
 const business = '/api/businesses/' + ID;
@@ -117,7 +117,8 @@ export function rejected(request, status = 404) {
 }
 
 const hop = new Set(['connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-connection']);
-export function upstreamHeaders(request) {
+export function upstreamHeaders(request, origin = PUBLIC_ORIGIN) {
+  const host = new URL(origin).host;
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()]) {
     if (hop.has(name.toLowerCase()) || /^(?:cf-access-|x-forwarded-|x-middleware-|x-agendia-|x-sarin-|x-original-|x-rewrite-)/i.test(name)
@@ -125,17 +126,18 @@ export function upstreamHeaders(request) {
   }
   // Authentication is the Firebase bearer token. Access cookies are not an app credential.
   headers.delete('Cookie');
-  headers.set('Host', PUBLIC_HOST);
-  headers.set('X-Forwarded-Host', PUBLIC_HOST);
+  headers.set('Host', host);
+  headers.set('X-Forwarded-Host', host);
   headers.set('X-Forwarded-Proto', 'https');
   return headers;
 }
 
-export async function serviceResponse(request, service) {
+export async function serviceResponse(request, service, origin = PUBLIC_ORIGIN) {
+  if (![PUBLIC_ORIGIN, INDEPENDENT_ORIGIN].includes(origin) || new URL(request.url).origin !== origin) return rejected(request);
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), 660_000);
   try {
-    const upstream = await service.fetch(new Request(request, { headers: upstreamHeaders(request), redirect: 'manual', cache: 'no-store', signal: AbortSignal.any([request.signal, timeout.signal]) }));
+    const upstream = await service.fetch(new Request(request, { headers: upstreamHeaders(request, origin), redirect: 'manual', cache: 'no-store', signal: AbortSignal.any([request.signal, timeout.signal]) }));
     const headers = new Headers(upstream.headers);
     if (upstream.status >= 500 || headers.get('cf-mitigated') === 'challenge') {
       await upstream.body?.cancel();
@@ -144,7 +146,7 @@ export async function serviceResponse(request, service) {
     const location = headers.get('location');
     if (location) {
       const target = new URL(location, request.url);
-      if (target.origin !== PUBLIC_ORIGIN || target.username || target.password || !isUiRequest(new Request(target))) {
+      if (target.origin !== origin || target.username || target.password || !isUiRequest(new Request(target))) {
         await upstream.body?.cancel();
         return rejected(request, 503);
       }
@@ -164,15 +166,16 @@ export async function serviceResponse(request, service) {
 export async function handleRequest(request, env) {
   const independent = env.AGENDIA_PROFILE === 'independent';
   if (independent ? 'SARIN_API' in env : 'AGENDIA_PROFILE' in env || 'AGENDIA_API' in env) return rejected(request, 503);
+  const expectedOrigin = independent ? INDEPENDENT_ORIGIN : PUBLIC_ORIGIN;
   const backend = independent ? env.AGENDIA_API : env.SARIN_API;
-  if (env.AGENDIA_PUBLIC_ORIGIN !== PUBLIC_ORIGIN || !backend || typeof backend.fetch !== 'function'
+  if (env.AGENDIA_PUBLIC_ORIGIN !== expectedOrigin || !backend || typeof backend.fetch !== 'function'
     || !env.AGENDIA_WEB || typeof env.AGENDIA_WEB.fetch !== 'function' || 'SARIN_APP_HOST' in env) return rejected(request, 503);
-  if (new URL(request.url).origin !== PUBLIC_ORIGIN) return rejected(request);
+  if (new URL(request.url).origin !== expectedOrigin) return rejected(request);
   const api = independent ? isAgendiaApiRequest(request) : isCommercialApiRequest(request);
   if (!api && !isUiRequest(request) && !(independent && isAgendiaAdminPage(request))) return rejected(request);
   const origin = request.headers.get('Origin');
-  if (origin !== null && origin !== PUBLIC_ORIGIN) return rejected(request, 403);
-  return serviceResponse(request, api ? backend : env.AGENDIA_WEB);
+  if (origin !== null && origin !== expectedOrigin) return rejected(request, 403);
+  return serviceResponse(request, api ? backend : env.AGENDIA_WEB, expectedOrigin);
 }
 
 export default { fetch: (request, env) => handleRequest(request, env) };

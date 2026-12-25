@@ -1,7 +1,10 @@
 import { Container } from '@cloudflare/containers';
 import { handleUiRequest } from './agendia-router.ts';
 
-interface AgendiaUiBindings { AGENDIA_UI: DurableObjectNamespace<AgendiaWeb>; }
+interface AgendiaUiBindings {
+  AGENDIA_UI: DurableObjectNamespace<AgendiaWeb>;
+  AGENDIA_PUBLIC_ORIGIN?: string;
+}
 
 export class AgendiaWeb extends Container<AgendiaUiBindings> {
   override defaultPort = 3000;
@@ -17,6 +20,6 @@ export class AgendiaWeb extends Container<AgendiaUiBindings> {
 
 export default {
   fetch(request: Request, env: AgendiaUiBindings): Promise<Response> {
-    return handleUiRequest(request, name => env.AGENDIA_UI.get(env.AGENDIA_UI.idFromName(name)));
+    return handleUiRequest(request, name => env.AGENDIA_UI.get(env.AGENDIA_UI.idFromName(name)), env.AGENDIA_PUBLIC_ORIGIN);
   },
 } satisfies ExportedHandler<AgendiaUiBindings>;

@@ -10,9 +10,10 @@
     "types": "wrangler types --config wrangler.jsonc --env-interface AgendiaBindings agendia-configuration.d.ts",
     "dry-run": "wrangler deploy --config wrangler.jsonc --dry-run --outdir .wrangler/dry-run",
     "dry-run:api": "wrangler deploy --config wrangler.agendia-api.jsonc --dry-run --containers-rollout=none --outdir .wrangler/api-dry-run",
+    "dry-run:web": "wrangler deploy --config wrangler.agendia-web.jsonc --dry-run --containers-rollout=none --outdir .wrangler/web-dry-run",
     "dry-run:worker": "wrangler deploy --config wrangler.jsonc --dry-run --containers-rollout=none --outdir .wrangler/dry-run",
-    "check": "pnpm test && pnpm run typecheck && pnpm run dry-run:worker && pnpm run dry-run:api"
+    "check": "pnpm test && pnpm run typecheck && pnpm run dry-run:worker && pnpm run dry-run:web && pnpm run dry-run:api"
   },
   "dependencies": { "@cloudflare/containers": "0.3.7" },
-  "devDependencies": { "@types/node": "^24", "typescript": "^5.9.3", "wrangler": "4.150.0" }
+  "devDependencies": { "@types/node": "^24", "typescript": "^5.9.3", "wrangler": "4.177.0" }
 }

@@ -9,7 +9,7 @@ const spaceGrotesk = localFont({ src: "../../public/fonts/space-grotesk-latin.wo
 const plexMono = localFont({ src: "../../public/fonts/ibm-plex-mono-latin.woff2", weight: "400", variable: "--font-plex-mono", display: "swap", preload: false });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://agendia-app.pages.dev"),
+  metadataBase: new URL(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID === "agendia-als" ? "https://agendia-als.pages.dev" : "https://agendia-app.pages.dev"),
   title: "AgendIA | Tus clientes agendan, la IA trabaja",
   description: "Agenda y reservas para tu negocio con AgendIA. Sarin Bot es su mascota y asistente. Desarrollado por ALS Dev Studio.",
   icons: {

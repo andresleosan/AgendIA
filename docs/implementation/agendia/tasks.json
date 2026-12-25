@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repository": "andresleosan/AgendIA",
-  "revision": 59,
-  "currentTaskId": null,
+  "revision": 60,
+  "currentTaskId": "AG-LIVE",
   "tasks": [
     {
       "id": "AG-DB",
@@ -406,7 +406,7 @@
         "AG-CLOUD"
       ],
       "acceptance": "Solo con autorización de producción y un plan de reversión, verificar SHA, CI, destinos de AgendIA, salud y permisos. Comprobar el inicio sin datos heredados, sin apuntar a servicios de Sarin y sin doble escritura ni envíos reales.",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "AG-WA",

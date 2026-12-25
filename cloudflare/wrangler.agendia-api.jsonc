@@ -59,8 +59,14 @@
       "bucket_name": "agendia-files"
     }
   ],
+  "oidc_tokens": [
+    {
+      "binding": "AGENDIA_IDENTITY",
+      "audience": "https://iam.googleapis.com/projects/334150154375/locations/global/workloadIdentityPools/agendia-workers/providers/agendia-api"
+    }
+  ],
   "vars": {
     "AGENDIA_FIREBASE_PROJECT_ID": "agendia-als",
-    "AGENDIA_PUBLIC_ORIGIN": "https://agendia-app.pages.dev"
+    "AGENDIA_PUBLIC_ORIGIN": "https://agendia-als.pages.dev"
   }
 }

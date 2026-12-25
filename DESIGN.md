@@ -31,7 +31,7 @@ La dirección aprobada para esta aplicación conserva el sistema claro de Sarin:
 - Créditos visibles en footer, onboarding y burbuja del bot: **Asistente virtual: Sarin Bot** y **Desarrollado por ALS Dev Studio**, enlazando a `https://www.alsdevstudio.com`.
 - Sarin Bot es la mascota de AgendIA y conserva el rostro y la animación existentes. La plataforma, la aplicación instalada y las imágenes de citas se identifican como AgendIA. El soporte público dirige a la propia aplicación o al correo de ALS Dev Studio. El wordmark de AgendIA identifica la plataforma y no sustituye el nombre del asistente.
 - Favicon e iconos de instalación: la misma palabra AgendIA sobre navy, sin emblema pictórico añadido. SVG autocontenido con DM Sans existente y PNG de 192/512 px; las imágenes anteriores de Sarin se conservan para el asistente.
-- Origen público aprobado: `https://agendia-app.pages.dev`. La navegación pública y del negocio no ofrece enlaces a superadministración; ocultarlos no sustituye la protección del servidor.
+- Origen independiente aprobado: `https://agendia-als.pages.dev`. La transición conserva `https://agendia-app.pages.dev`. La navegación pública y del negocio no ofrece enlaces a superadministración; ocultarlos no sustituye la protección del servidor.
 
 ## Jerarquía y composición
 

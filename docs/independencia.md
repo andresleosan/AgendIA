@@ -8,12 +8,12 @@ El propietario autorizó crear recursos vacíos en sus cuentas actuales. Se veri
 
 El proyecto Firebase `agendia-als` se creó en la organización autorizada, con la facturación desactivada. Se registró `AgendIA Web` y se activó el acceso con Google. La única cuenta se creó al iniciar sesión con la identidad del titular. El UID de ese proyecto identifica al administrador en el perfil aislado de la API. La línea propia de WhatsApp y la importación de datos están diferidas.
 
-El tráfico público continúa en la configuración de transición. Los negocios que existen allí seguirán en el sistema anterior al arrancar la nueva base vacía. No hay sincronización ni escrituras dobles. Comunicar este efecto antes de decidir el cambio de tráfico.
+La transición sigue en su propia URL. El nuevo sitio parte de cero. No hay sincronización ni escrituras dobles.
 
 | Componente | Perfil independiente preparado | Transición publicada |
 | --- | --- | --- |
 | Pages | `wrangler.agendia.jsonc`, solo `AGENDIA_WEB` y `AGENDIA_API` | `wrangler.jsonc`, interfaz y servicio anterior |
-| Interfaz | `agendia-web` con Firebase propio, incluye el panel protegido | Interfaz sin acceso al panel propio por Pages |
+| Interfaz | `agendia-web-als` con Firebase propio, incluye el panel protegido | Interfaz sin acceso al panel propio por Pages |
 | API | `cloudflare/wrangler.agendia-api.jsonc`, Worker privado y `Dockerfile.api` | Servicio existente, sin cambios desde este repo |
 | Datos | `AGENDIA_DB` y `AGENDIA_FILES` exclusivos, sin acceso alternativo a Firestore | Siguen en el servicio anterior |
 | Administración | `/admin/agendia`, UID verificado de AgendIA | Conserva su sistema de permisos anterior |
@@ -26,22 +26,17 @@ El 25 de diciembre de 2026 se probó el cliente web de AgendIA en un origen loca
 
 Los archivos locales `.env.agendia-web.local` y `.env.agendia-api.local` se cargan por separado y quedan excluidos de Git y de ambas imágenes. La interfaz recibe solo los cuatro valores públicos de la aplicación. El perfil local de la API identifica el proyecto y al administrador. Para ejecutarlo en modo ADC hacen falta credenciales autorizadas en el entorno. La prueba usó la sesión de la CLI de Firebase en memoria. No se guardaron tokens ni se descargaron claves de servicio.
 
-Los destinos de prueba fueron locales. Se comprobaron la configuración del gateway independiente y las imágenes de ambos servicios. El nombre `agendia-web` ya corresponde a una interfaz publicada. La API privada `agendia-api` aún no se ha desplegado. Ninguno de los dos recibió tráfico de prueba.
+En el cierre de AG-CLOUD los destinos de prueba fueron locales. Se comprobaron la configuración del gateway independiente y las imágenes de ambos servicios. El nombre `agendia-web` ya corresponde a una interfaz publicada. La API privada `agendia-api` aún no se había desplegado. Ninguno de los dos recibió tráfico de prueba.
 
-## Preparación antes de una publicación autorizada
+## Publicación en el nuevo sitio
 
-1. Consultar [el plan local](implementation/agendia/PLAN.md) y ejecutar las [comprobaciones de datos](agendia-datos.md) en un entorno de pruebas. `pnpm run data:check` usa Miniflare efímero. `pnpm run data:init --quota` trabaja únicamente sobre D1 local y registra evidencia del escritor.
-2. Autorizar el origen definitivo en Firebase Authentication y compilar la UI con los cuatro valores públicos de `AgendIA Web`. Verificar que el ID de proyecto, el emisor y la audiencia coincidan en los dos servicios. No utilizar datos de la cuenta de servicio en la compilación de UI.
-3. El perfil independiente del Worker fija `AGENDIA_FIREBASE_PROJECT_ID` en `agendia-als`. Proveer `AGENDIA_FIREBASE_CLIENT_EMAIL` y `AGENDIA_FIREBASE_PRIVATE_KEY` mediante secretos de la API con permisos mínimos para verificar usuarios y revocaciones. Usar una `AGENDIA_SUPPORT_KEY` independiente de 32 bytes aleatorios codificados en base64. La bandeja voluntaria del negocio necesita otra clave propia de 32 bytes aleatorios en base64, `AGENDIA_INBOX_KEY_BASE64`, solo en la API. Sin ella queda inaccesible. Antes de ofrecerla, acordar y verificar el mantenimiento descrito en la [validación local](implementation/agendia/validacion-local.md). La opción de chat con `AGENDIA_DEEPSEEK_API_KEY` no debe activarse con credenciales compartidas.
-4. Volver a comprobar el proveedor, correo confirmado, estado habilitado y UID del titular antes de configurar `AGENDIA_ADMIN_UID` como secreto del Worker de API. La cuenta que maneja la consola de Google Cloud y el usuario de Firebase Auth son registros distintos. No usar el UID de Sarin ni conceder permisos al primer usuario. Probar 401 sin sesión, 403 con otra cuenta y el panel con la cuenta verificada.
-5. El panel permite consultar negocios y comprobantes, revisar pagos, clasificar reservas y responder en la bandeja web. Las listas muestran hasta 500 registros por consulta. Configurar los medios de pago solo cuando el titular confirme los datos que verán los negocios. Los permisos de cuenta, negocio y soporte se versionan por separado. Los comprobantes históricos de consentimiento conservan sus huellas.
-6. Validar ambos contenedores y los bindings antes de cualquier publicación. Para la inicialización remota se necesita un candidato revisado y evidencia propia de D1 sin otros escritores. No copiar la evidencia del ensayo local. Probar el arranque sin datos heredados. No ejecutar envíos, migraciones ni cambios de tráfico con la autorización de crear recursos vacíos.
+La dirección autorizada para el perfil independiente es `https://agendia-als.pages.dev`. Su creación no cambia dominios, datos ni rutas de `agendia-app`. No hay ventana de migración entre los sitios. Cada uno mantiene su propia identidad y enlaces. Las reservas antiguas siguen en la dirección anterior.
 
-## Publicación y reversión
-
-El workflow de transición mantiene su alcance anterior y un push a `main` puede publicar esa interfaz. El comando `node scripts/deploy-agendia.mjs` sin parámetros valida exclusivamente ese alcance. El despliegue automático actual todavía no publica el perfil independiente. Para AG-LIVE hay que sustituir la validación de transición por una que solo acepte el Firebase y los bindings del perfil propio, publicar la API privada antes de abrirle tráfico, probar la imagen de UI con ese mismo proyecto y verificar el SHA. Conservar los artefactos anteriores.
-
-Antes de cambiar el tráfico definir una ventana sin escrituras y un punto de reversión. Si se detecta un error antes de admitir nuevas reservas, restaurar juntos gateway e interfaz anteriores. Si entraron escrituras nuevas, detener la admisión, preservar la nueva base y conciliar con autorización antes de volver a abrir. No activar dos emisores ni repetir recordatorios o cobros.
+1. Validar el SHA en `main`, comprobar el CI y omitir la entrega automática de transición con `[skip deploy]`. El workflow anterior sigue separado. No ejecutar `deploy-agendia.mjs --deploy` para publicar el perfil propio. Verificar `node scripts/agendia-independent.mjs` y el ensayo de las dos imágenes. Compilar desde el mismo SHA con la revisión en `AGENDIA_SOURCE_SHA`.
+2. Mantener el nuevo Pages cerrado. Publicar primero el Worker privado de API y comprobar el ID de su versión. Usar el binding OIDC con el emisor de la cuenta de Cloudflare, la audiencia de `agendia-workers/providers/agendia-api` y las condiciones de ejecución desplegada y sujeto del Worker exacto. El único permiso de la cuenta de servicio dedicada es `firebaseauth.users.get`. La API recibe el UID verificado como secreto y usa claves independientes para soporte y bandeja. No activar mensajería, servicios de pago, mantenimiento o chat con credenciales de terceros.
+3. Verificar los bindings de la [configuración independiente](../cloudflare/README.md), D1 sin escritores adicionales, R2 vacío y la identidad de Google. Para el primer arranque, aplicar el [procedimiento de datos](agendia-datos.md) y preservar la evidencia privada de cuota. No reutilizar evidencia local ni repetir la inicialización tras abrir tráfico.
+4. Publicar la interfaz privada con los cuatro valores públicos de Firebase que valida `publicFirebase`. Para Pages generar el directorio aislado con `stagePages` de `scripts/agendia-independent.mjs`. Desplegar desde ese directorio con el proyecto `agendia-als`, la rama `main` y el mismo SHA. Verificar el origen, la identidad de los dos servicios, salud y permisos. Los pagos requieren los datos aprobados por el titular y la bandeja voluntaria requiere el mantenimiento documentado antes de ofrecerse.
+5. Si el candidato falla, cerrar solo la nueva dirección mediante `stagePages(parent, true)`, que devuelve mantenimiento 503. En entregas posteriores se puede volver al conjunto verificado anterior del mismo perfil. Si hay escrituras nuevas, preservar los datos y conciliar antes de reabrir. Nunca redirigir al otro proyecto como mecanismo de recuperación.
 
 ## Continuidad
 

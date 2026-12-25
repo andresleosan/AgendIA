@@ -1,9 +1,9 @@
 {
-  "name": "agendia-app",
-  "pages_build_output_dir": "./landing/out",
+  "name": "agendia-als",
+  "pages_build_output_dir": "./public",
   "compatibility_date": "2026-10-13",
   "vars": {
-    "AGENDIA_PUBLIC_ORIGIN": "https://agendia-app.pages.dev",
+    "AGENDIA_PUBLIC_ORIGIN": "https://agendia-als.pages.dev",
     "AGENDIA_PROFILE": "independent"
   },
   "services": [
@@ -13,7 +13,7 @@
     },
     {
       "binding": "AGENDIA_WEB",
-      "service": "agendia-web"
+      "service": "agendia-web-als"
     }
   ]
 }

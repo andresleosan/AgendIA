@@ -22,6 +22,7 @@ Usa Node 24.22.1 y pnpm 11.23.0, con el lockfile existente:
 pnpm install --frozen-lockfile
 pnpm run dev
 pnpm run typecheck
+pnpm audit --audit-level=high
 pnpm test
 node --test pages-gateway/tests/*.test.mjs
 pnpm --filter agendia-cloudflare-host run check
@@ -37,7 +38,7 @@ El servidor `dev` sirve solo interfaz. Las API comerciales deben accederse media
 
 ## Despliegue independiente
 
-Cada push a `main` de `andresleosan/AgendIA` ejecuta el workflow y, si pasan sus comprobaciones, publica en https://agendia-app.pages.dev. Verifica tipos, la suite heredada, límites del gateway, dry-run del Worker, builds y una imagen UI sin API. La variable de repositorio `AGENDIA_DEPLOY_ENABLED=true` habilita esta publicación; ponerla en `false` permite suspenderla. También se puede iniciar desde `workflow_dispatch` en `main`. Los pull requests solo ejecutan las comprobaciones. No copies ni ejecutes el workflow de Sarin Hub desde aquí.
+Cada push a `main` de `andresleosan/AgendIA` ejecuta el workflow y, si pasan sus comprobaciones, publica en https://agendia-app.pages.dev. La auditoría de dependencias bloquea la publicación si detecta avisos altos o críticos. El workflow también verifica tipos, la suite heredada, límites del gateway, dry-run del Worker, builds y una imagen UI sin API. La variable de repositorio `AGENDIA_DEPLOY_ENABLED=true` habilita esta publicación; ponerla en `false` permite suspenderla. También se puede iniciar desde `workflow_dispatch` en `main`. Los pull requests solo ejecutan las comprobaciones. No copies ni ejecutes el workflow de Sarin Hub desde aquí.
 
 GitHub Actions utiliza el secreto dedicado `CLOUDFLARE_API_TOKEN`, la variable `CLOUDFLARE_ACCOUNT_ID` y las cuatro variables públicas `NEXT_PUBLIC_FIREBASE_API_KEY`, `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`, `NEXT_PUBLIC_FIREBASE_PROJECT_ID`, `NEXT_PUBLIC_FIREBASE_APP_ID` del proyecto existente `sarinbotsaas`. El token de cuenta tiene `Individual Workers Editor` limitado a `agendia-web`, y `Workers Containers Write` y `Pages Write` en la cuenta de Cloudflare. Estos dos últimos permisos son de cuenta; el script restringe los destinos que despliega. No guardes el OAuth temporal del CLI como secreto de Actions. El despliegue local puede usar la sesión existente de Wrangler y esas mismas variables públicas. Ninguna clave Admin, de proveedores o de WhatsApp pertenece a este repositorio o a su runtime.
 

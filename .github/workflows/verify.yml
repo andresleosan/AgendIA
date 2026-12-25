@@ -36,6 +36,7 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
+      - run: pnpm audit --audit-level=high
       - name: Prepare verified age for synthetic recovery tests
         shell: bash
         run: |

@@ -21,10 +21,24 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      allow_deploy: ${{ steps.delivery.outputs.allow_deploy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check deployment policy for this commit
+        id: delivery
+        shell: bash
+        run: |
+          # Use the checked-out commit so retries and manual runs respect the same decision.
+          message="$(git log -1 --format=%B "$GITHUB_SHA")"
+          if [[ -n "$message" && "${message,,}" != *'[skip deploy]'* ]]; then
+            echo 'allow_deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'allow_deploy=false' >> "$GITHUB_OUTPUT"
+            echo 'This commit runs verification only. Production deployment is disabled.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
@@ -99,7 +113,12 @@ jobs:
 
   deploy:
     needs: quality
-    if: vars.AGENDIA_DEPLOY_ENABLED == 'true' && github.repository == 'andresleosan/AgendIA' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: >-
+      needs.quality.outputs.allow_deploy == 'true' &&
+      vars.AGENDIA_DEPLOY_ENABLED == 'true' &&
+      github.repository == 'andresleosan/AgendIA' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:

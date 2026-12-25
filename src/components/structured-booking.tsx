@@ -2,6 +2,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from './auth-provider';
 import { useBookingSubjectConsent } from '@/hooks/useBookingSubjectConsent';
+import { useBookingTimeSummary } from '@/hooks/useBookingTimeSummary';
+import { bookingNow } from '@/lib/client/booking-clock';
+import { addColombiaDays, colombiaDateKey } from '@/lib/booking-time-rules';
 import { useStructuredBooking } from '@/hooks/useStructuredBooking';
 import type { WaitlistBookingHint, WaitlistController } from '@/hooks/use-waitlist';
 import type { BookingCapability, BookingSubjectCase, BookingBeneficiary, BookingSubjectKind, RepresentativeRole } from '@/lib/booking-subject';
@@ -13,6 +16,21 @@ import { BookingProposal } from './booking-proposal';
 import { buttonClass, fieldClass, Notice } from './app-shell';
 const bookingDateFormatter = new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', day: 'numeric', month: 'long', year: 'numeric' });
 const formatBookingDate = (dateKey: string) => bookingDateFormatter.format(new Date(`${dateKey}T12:00:00Z`));
+function BookingWindow({ uid, businessId }: { uid: string; businessId: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { summary, loading, error } = useBookingTimeSummary(uid, businessId, expanded);
+  const rules = summary?.policy.rules, now = bookingNow(summary?.clock ?? null);
+  return <details className="text-sm" onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary className="min-h-11 cursor-pointer py-3 font-semibold text-sarin-blue">¿Con cuánta antelación puedo reservar?</summary>
+    {loading && <p role="status">Consultando los plazos…</p>}
+    {error && <p role="alert">{error}</p>}
+    {rules && now !== null && <p className="tabular-nums">
+      {rules.minAdvanceMinutes ? `Reserva con al menos ${rules.minAdvanceMinutes} minutos de antelación.` : 'Puedes reservar hasta antes del inicio.'}
+      {' '}Puedes consultar horarios hasta el {formatBookingDate(addColombiaDays(colombiaDateKey(now), rules.maxHorizonDays))} (hora de Colombia).
+      {' '}Revisa en la propuesta los plazos para cambiar o cancelar tu cita.
+    </p>}
+  </details>;
+}
 export function StructuredBooking({ business, capability, enabled = true, initialSubjectKind, initialServiceId, initialBookingHint, waitlist, onInitialServiceHandled, onConfirmed, onLockedChange, acquireAction }: { business: PublicBusiness; capability: BookingCapability; enabled?: boolean; initialSubjectKind?: BookingSubjectKind; initialServiceId?: string; initialBookingHint?: WaitlistBookingHint; waitlist?: WaitlistController; onInitialServiceHandled?: () => void; onConfirmed: (appointment: Appointment) => void; onLockedChange?: (locked: boolean) => void; acquireAction?: () => false | (() => void) }) {
   const { user } = useAuth();
   const scope = user ? JSON.stringify([user.uid, business.id, initialSubjectKind ?? 'default']) : null;
@@ -78,6 +96,7 @@ function CaseBooking({ uid, business, subjectCase, enabled, initialServiceId, in
         </section>}
         <label className="block text-sm">Profesional o recurso<select aria-label="Recurso de la reserva" className={fieldClass} value={selected.resourceId} disabled={booking.frozen || !canBook || !service} onChange={event => booking.setSelection({ ...selected, resourceId: event.target.value, startTimeStr: '' })}><option value="">Cualquiera disponible</option>{business.resources.filter(item => item.active && service?.resourceIds.includes(item.id)).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label className="block text-sm">Día (Colombia)<input aria-label="Día de la reserva" type="date" className={`${fieldClass} min-w-0`} value={selected.dateKey} disabled={booking.frozen || !canBook} onChange={event => booking.setSelection({ ...selected, dateKey: event.target.value, startTimeStr: '' })} /></label>
+        <BookingWindow uid={uid} businessId={business.id} />
         <button className={buttonClass} disabled={!canBook || !selected.serviceId || !selected.dateKey || booking.loadingAvailability || searchingNext || booking.frozen || (represented && !name.trim())} onClick={() => void booking.loadAvailability()}>{booking.loadingAvailability ? 'Consultando horarios…' : 'Consultar horarios'}</button>
         {emptyAvailability && <div className="min-w-0 space-y-3">
           {(!booking.nextAvailabilityStatus || booking.nextAvailabilityStatus === 'idle') && <p role="status" className="text-sm text-sarin-muted">No hay horarios disponibles para esta selección. Prueba otro día o profesional.</p>}

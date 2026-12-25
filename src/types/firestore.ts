@@ -111,6 +111,8 @@ export interface Business {
   };
   resources: TenantResource[];
   services: TenantService[];
+  archivedServices?: TenantService[];
+  catalogRevision?: number;
   weeklySchedule: {
     [dayOfWeek: number]: DaySchedule;
   };
@@ -119,7 +121,7 @@ export interface Business {
 
 /** Existing module terminology; Business is the canonical persisted model. */
 export type Tenant = Business;
-export type PublicBusiness = Omit<Business, 'ownerUid' | 'ownerEmail' | 'createdAt' | 'subscription'> & {
+export type PublicBusiness = Omit<Business, 'ownerUid' | 'ownerEmail' | 'createdAt' | 'subscription' | 'archivedServices' | 'catalogRevision'> & {
   subscription: Pick<Business['subscription'], 'status' | 'trialEndsAt' | 'currentPeriodEndsAt' | 'graceEndsAt'> & {
     paidTrial?: IntroductoryTrialUsage & { source?: 'payment' | 'invitation'; accessSuspended?: boolean };
   };
@@ -152,7 +154,9 @@ export interface TenantClientMemory {
 }
 
 export interface Appointment {
+  visit?: import('@/lib/appointment-visit').AppointmentVisit;
   attendance?: import('@/lib/appointment-attendance').AppointmentAttendanceMetadata;
+  bookingTimeTerms?: import('@/lib/booking-time-rules').AppointmentTimeTerms;
   rescheduleRevision?: number;
   lastRescheduleProposalId?: string;
   rescheduledAt?: number;

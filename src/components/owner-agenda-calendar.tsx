@@ -55,7 +55,17 @@ export function OwnerAgendaCalendar({ business, scheduleContext, mode, selectedD
       <div><h2 className="text-xl font-semibold">Tu agenda</h2><p className="mt-2 text-xs text-sarin-muted">Hora de Colombia · Se actualiza automáticamente</p></div>
       <p className="text-xs font-medium text-sarin-blue">1. Elige día o semana</p>
       <div role="group" aria-label="Controles principales de agenda" className="flex min-w-0 flex-wrap items-end gap-3">
-        <div className="flex rounded-xl border border-sarin-line bg-sarin-canvas p-1">{(['day', 'week'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} disabled={busy} onClick={() => { if (!busy) onModeChange(value); }} className={'min-h-11 rounded-lg px-5 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-sarin-blue disabled:opacity-50 ' + (mode === value ? 'bg-sarin-blue text-white shadow-sm' : 'text-sarin-muted hover:bg-sarin-soft')}>{value === 'day' ? 'Día' : 'Semana'}</button>)}</div>
+        <div className="flex rounded-xl border border-sarin-line bg-sarin-canvas p-1">{(['day', 'week'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} disabled={busy}
+          onKeyDown={event => {
+            if (busy || event.altKey || event.ctrlKey || event.metaKey) return;
+            const target = ['ArrowLeft', 'Home'].includes(event.key) ? 'day'
+              : ['ArrowRight', 'End'].includes(event.key) ? 'week' : null;
+            if (!target || target === value) return;
+            event.preventDefault();
+            const other = target === 'day' ? event.currentTarget.previousElementSibling : event.currentTarget.nextElementSibling;
+            (other as HTMLButtonElement | null)?.focus();
+            onModeChange(target);
+          }} onClick={() => { if (!busy) onModeChange(value); }} className={'min-h-11 rounded-lg px-5 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-sarin-blue disabled:opacity-50 ' + (mode === value ? 'bg-sarin-blue text-white shadow-sm' : 'text-sarin-muted hover:bg-sarin-soft')}>{value === 'day' ? 'Día' : 'Semana'}</button>)}</div>
         <label className="min-w-0 flex-1 basis-40 text-xs text-sarin-muted">Fecha de la agenda<input aria-label="Fecha de la agenda" type="date" value={selectedDate} max={maximum} disabled={busy} onChange={event => { if (!busy) onDateChange(event.target.value); }} className={controlClass + ' mt-1 block w-full'} /></label>
         <label className="min-w-0 flex-1 basis-56 text-xs text-sarin-muted">Profesional o estación<select aria-label="Profesional o estación de la agenda" value={resourceId ?? ''} disabled={busy || !resources.length} onChange={event => { if (!busy) onResourceChange(event.target.value || null); }} className={controlClass + ' mt-1 block w-full'}>{mode === 'day' && <option value="">Todos los recursos</option>}{mode === 'week' && !resourceId && <option value="" disabled>Selecciona un recurso</option>}{resources.map(resource => <option key={resource.id} value={resource.id}>{resource.label}</option>)}</select></label>
       </div>

@@ -68,7 +68,7 @@ describe('business assistant scope real configuration integration', () => {
     state.capability = condition !== 'missing capability';
     await update();
     expect(scopes()).toHaveLength(0);
-    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para SarinBot' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toHaveLength(0);
     expectNoEffects();
   });
 

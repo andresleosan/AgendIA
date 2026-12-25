@@ -1,3 +1,4 @@
+import { confirmOwnerCancel, mockCancelSession } from './owner-cancel-fixtures';
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(), usePathname: () => '/dashboard', useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock('@/hooks/use-resource-schedules', () => ({ useResourceSchedules: vi.fn(() => ({ view: null, phase: 'loading' })) }));
 import { act, createElement, type ReactNode } from 'react';
@@ -36,18 +37,19 @@ describe('owner agenda dashboard integration', () => {
   const update = async () => { await act(async () => renderer.update(createElement(DashboardPage))); };
   it('scheduleControllerIsReadonlyAndRefreshPreservesDateAndActions', async () => { await mount(); expect(vi.mocked(useResourceSchedules)).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'read', businessId: state.business!.id, ownerUid: state.user.uid, enabled: true })); const selectedDate = date().props.value, business = state.business!; vi.mocked(useResourceSchedules).mockReturnValueOnce({ view: { businessId: business.id, ownerUid: state.user.uid, basis: { weeklySchedule: business.weeklySchedule, resources: business.resources }, basisFingerprint: 'a'.repeat(64), policy: emptyResourceSchedulePolicy(business.id), writesEnabled: false, serverNow: 1, operation: null }, phase: 'ready' } as ReturnType<typeof useResourceSchedules>); await update(); expect(date().props.value).toBe(selectedDate); expect(renderer.root.findByType(OwnerAgendaCalendar).props.scheduleContext.state).toBe('ready'); });
   const click = async (label: string) => { await act(async () => { button(label).props.onClick(); }); };
+  const reviewCancel = async () => { await click('Cancelar cita'); await confirmOwnerCancel(renderer); };
   const changeDate = async (value: string) => { await act(async () => date().props.onChange({ target: { value } })); };
   const submitBlock = async () => { await act(async () => { const times = renderer.root.findAllByType('input').filter(node => node.props.type === 'time'); times[0].props.onChange({ target: { value: '10:00' } }); times[1].props.onChange({ target: { value: '10:30' } }); }); await act(async () => { renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }); }); };
   beforeEach(() => {
-    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-21T02:00:00Z'));
+    mockCancelSession(); vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-21T02:00:00Z'));
     state.user = { uid: 'demo-owner' }; state.consent = true; state.loading = false; state.businessError = null; state.notices = [];
     state.business = { id: 'demo-business', ownerUid: 'demo-owner', name: 'Negocio sintético', slug: 'demo', category: 'Servicios', phoneWhatsApp: '', resources: [{ id: 'active', name: 'Activo', active: true }, { id: 'retired', name: 'Retirado', active: false }], services: [], weeklySchedule: {}, sarinConfig: { onboardingCompleted: true, tone: 'Claro', customRules: '', intakeFields: [] }, subscription: { status: 'active', trialEndsAt: 0, currentPeriodEndsAt: 2200000000000 } } as unknown as Business;
     state.api.mockReset(); state.api.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (init?.method) { const body = JSON.parse(String(init.body)); return { appointment: fixture(body.dateKey ?? '2026-10-20', init.method === 'POST' ? { id: 'demo-block', type: 'manual_block', startTimeStr: body.startTimeStr, endTimeStr: body.endTimeStr, resourceId: body.resourceId } : { id: body.appointmentId, status: 'cancelled_by_owner' }) }; }
+      if (init?.method) { const body = JSON.parse(String(init.body)); return { receipt: { ...body, businessId: 'demo-business', recordedAt: Date.now() }, appointment: fixture(body.dateKey ?? '2026-10-20', init.method === 'POST' ? { id: 'demo-block', type: 'manual_block', startTimeStr: body.startTimeStr, endTimeStr: body.endTimeStr, resourceId: body.resourceId } : { id: body.appointmentId, status: 'cancelled_by_owner' }) }; }
       const url = new URL(path, 'https://example.invalid'); return { appointments: [fixture(url.searchParams.get('date')!, { tenantId: path.includes('other-business') ? 'other-business' : 'demo-business' })] };
     });
   });
-  afterEach(async () => { await act(async () => renderer?.unmount()); vi.useRealTimers(); });
+  afterEach(async () => { await act(async () => renderer?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   it('defaultsToColombiaDayAllResources', async () => { await mount(); expect(date().props.value).toBe('2026-10-20'); expect(resource().props.value).toBe(''); expect(reads().map(call => call[0])).toEqual(['/api/businesses/demo-business/appointments?date=2026-10-20']); expect(content(renderer.root)).toContain('Servicio sintético'); expect(renderer.root.findAllByType('a').some(node => node.props.href === '/dashboard/qr-kit')).toBe(true); });
   it.each([true, false])('weekSelectsFirstActiveOrHistoricalResource active=%s', async active => {
@@ -66,15 +68,15 @@ describe('owner agenda dashboard integration', () => {
   });
   it.each(['block', 'cancel'])('dashboardBlockAndCancelFreezeViewControls %s', async action => {
     const pending = deferred<unknown>(); await mount(); state.api.mockImplementation((path: string, init?: RequestInit) => init?.method ? pending.promise : Promise.resolve({ appointments: [fixture()] }));
-    if (action === 'block') await submitBlock(); else await click('Cancelar cita');
+    if (action === 'block') await submitBlock(); else await reviewCancel();
     for (const label of ['Semana', 'Anterior', 'Siguiente', 'Hoy', 'Actualizar']) expect(button(label).props.disabled).toBe(true);
     expect(date().props.disabled).toBe(true); expect(resource().props.disabled).toBe(true);
     await click('Semana'); await changeDate('2026-10-22'); expect(date().props.value).toBe('2026-10-20');
     await act(async () => pending.resolve({ appointment: fixture('2026-10-20', action === 'block' ? { id: 'demo-block', type: 'manual_block', startTimeStr: '10:00', endTimeStr: '10:30' } : { status: 'cancelled_by_owner' }) })); expect(date().props.disabled).toBe(false);
   });
-  it('cancelRefreshesRangeWithoutChangingPayload', async () => { await mount(); await click('Semana'); await click('Cancelar cita'); expect(writes()[0][1].method).toBe('PATCH'); expect(JSON.parse(writes()[0][1].body)).toEqual({ appointmentId: 'demo-2026-10-20' }); expect(writes()[0][2]).toBe('demo-owner'); expect(writes()[0][3]()).toBe(true); expect(reads()).toHaveLength(15); });
-  it('scopeChangeAbortsDashboardMutationAndMasksDetails', async () => { const pending = deferred<unknown>(); await mount(); const read = state.api.getMockImplementation()!; state.api.mockImplementation((path, init) => init?.method ? pending.promise : read(path, init)); await click('Cancelar cita'); const call = writes()[0]; state.user = { uid: 'other-owner' }; await update(); expect(call[1].signal.aborted).toBe(true); expect(call[3]()).toBe(false); expect(content(renderer.root)).not.toContain('Cliente sintético'); await act(async () => pending.reject(new Error('Error privado anterior'))); expect(content(renderer.root)).not.toContain('Error privado anterior'); });
-  it('masksAnExistingMutationErrorDuringTheFirstRenderOfAnotherBusiness', async () => { await mount(); state.api.mockRejectedValue(new Error('Error privado anterior')); await click('Cancelar cita'); expect(content(renderer.root)).toContain('Error privado anterior'); state.business = { ...state.business!, id: 'other-business' }; await update(); expect(state.notices.filter(notice => notice.businessId === 'other-business').map(notice => notice.message)).not.toContain('Error privado anterior'); });
+  it('cancelRefreshesRangeAfterReview', async () => { await mount(); await click('Semana'); await reviewCancel(); expect(writes()[0][1].method).toBe('PATCH'); expect(JSON.parse(writes()[0][1].body)).toMatchObject({ appointmentId: 'demo-2026-10-20', reviewed: true, reason: 'booking_error' }); expect(writes()[0][2]).toBe('demo-owner'); expect(writes()[0][3]()).toBe(true); expect(reads()).toHaveLength(15); });
+  it('scopeChangeAbortsDashboardMutationAndMasksDetails', async () => { const pending = deferred<unknown>(); await mount(); const read = state.api.getMockImplementation()!; state.api.mockImplementation((path, init) => init?.method ? pending.promise : read(path, init)); await reviewCancel(); const call = writes()[0]; state.user = { uid: 'other-owner' }; await update(); expect(call[1].signal.aborted).toBe(true); expect(call[3]()).toBe(false); expect(content(renderer.root)).not.toContain('Cliente sintético'); await act(async () => pending.reject(new Error('Error privado anterior'))); expect(content(renderer.root)).not.toContain('Error privado anterior'); });
+  it('masksAnExistingMutationErrorDuringTheFirstRenderOfAnotherBusiness', async () => { await mount(); state.api.mockRejectedValue(new Error('Error privado anterior')); await submitBlock(); expect(content(renderer.root)).toContain('Error privado anterior'); state.business = { ...state.business!, id: 'other-business' }; await update(); expect(state.notices.filter(notice => notice.businessId === 'other-business').map(notice => notice.message)).not.toContain('Error privado anterior'); });
   it('anotherBusinessDoesNotInheritThePreviousResourceFilter', async () => { await mount(); await act(async () => resource().props.onChange({ target: { value: 'active' } })); state.business = { ...state.business!, id: 'other-business', resources: [{ id: 'other-resource', name: 'Otro recurso', active: true }] }; state.api.mockResolvedValue({ appointments: [fixture('2026-10-20', { tenantId: 'other-business', resourceId: 'other-resource' })] }); await update(); expect(resource().props.value).toBe(''); expect(content(renderer.root)).not.toContain('Recurso no disponible · active'); });
   it.each(['retired', 'removed'])('missingHistoricalDayFilterResetsOnlyAfterTheNewDayIsReady %s', async resourceId => {
     state.api.mockResolvedValue({ appointments: [fixture('2026-10-20', { resourceId })] }); await mount(); await act(async () => resource().props.onChange({ target: { value: resourceId } }));
@@ -115,9 +117,89 @@ describe('owner agenda dashboard integration', () => {
   });
   it('expiredSubscriptionStillReadsHistory', async () => { state.business!.subscription.currentPeriodEndsAt = 0; await mount(); expect(content(renderer.root)).toContain('Servicio sintético'); expect(reads()).toHaveLength(1); });
   it('missingAccountConsentDoesNotEnableBlock', async () => { state.consent = false; await mount(); expect(button('Bloquear horario').props.disabled).toBe(true); await submitBlock(); expect(writes()).toHaveLength(0); expect(content(renderer.root)).toContain('Servicio sintético'); });
-  it('ownerCancellationPreservesExistingAuthority', async () => { state.consent = false; state.business!.subscription.currentPeriodEndsAt = 0; state.api.mockResolvedValue({ appointments: [fixture('2026-10-20', { resourceId: 'removed', startAt: 1, endAt: 2 })] }); await mount(); expect(button('Cancelar cita').props.disabled).toBe(false); state.api.mockResolvedValue({ appointment: fixture('2026-10-20', { resourceId: 'removed', status: 'cancelled_by_owner' }) }); await click('Cancelar cita'); expect(JSON.parse(writes()[0][1].body)).toEqual({ appointmentId: 'demo-2026-10-20' }); });
+  it('ownerCancellationPreservesExistingAuthority', async () => { state.consent = false; state.business!.subscription.currentPeriodEndsAt = 0; state.api.mockResolvedValue({ appointments: [fixture('2026-10-20', { resourceId: 'removed', startAt: 1, endAt: 2 })] }); await mount(); expect(button('Cancelar cita').props.disabled).toBe(false); state.api.mockResolvedValue({ appointment: fixture('2026-10-20', { resourceId: 'removed', status: 'cancelled_by_owner' }) }); await reviewCancel(); expect(JSON.parse(writes()[0][1].body)).toMatchObject({ appointmentId: 'demo-2026-10-20', reviewed: true, reason: 'booking_error' }); });
   it('emptyDateDoesNotReadOrSubmit', async () => { await mount(); await changeDate(''); const before = reads().length; await submitBlock(); expect(reads()).toHaveLength(before); expect(writes()).toHaveLength(0); expect(button('Bloquear horario').props.disabled).toBe(true); });
   it('hidesPoliciesOnReadErrorRatherThanSupplyingAnEmptyPopulation', async () => { state.api.mockRejectedValue(new Error('Red no disponible')); await mount(); expect(renderer.root.findAllByType(ClientPolicyControls)).toHaveLength(0); expect(content(renderer.root)).toContain('Las políticas de clientes estarán disponibles cuando cargue el día seleccionado.'); });
   it.each(['owner', 'loading', 'error'])('unavailableOwnerAuthorityDoesNotRead %s', async reason => { if (reason === 'owner') state.business!.ownerUid = 'someone-else'; if (reason === 'loading') state.loading = true; if (reason === 'error') state.businessError = 'Sin autoridad'; await mount(); expect(reads()).toHaveLength(0); });
-  it.each(['POST', 'PATCH'])('unverifiedMutationDoesNotClaimSuccessOrRetry %s', async method => { await mount(); state.api.mockResolvedValue({}); if (method === 'POST') await submitBlock(); else await click('Cancelar cita'); expect(content(renderer.root)).toContain('No se pudo comprobar el resultado. Actualiza la agenda.'); expect(reads()).toHaveLength(1); expect(writes()).toHaveLength(1); expect(date().props.disabled).toBe(false); });
+  it.each(['POST', 'PATCH'])('unverifiedMutationDoesNotClaimSuccessOrRetry %s', async method => { await mount(); state.api.mockResolvedValue({}); if (method === 'POST') await submitBlock(); else await reviewCancel(); expect(content(renderer.root)).toContain(method === 'POST' ? 'No se pudo comprobar el resultado. Actualiza la agenda.' : 'Comprobar cancelación'); expect(reads()).toHaveLength(method === 'POST' ? 1 : 2); expect(writes()).toHaveLength(1); expect(date().props.disabled).toBe(false); });
+  it('requires an explicit reason and sends one frozen command, including attendance and reschedule revisions', async () => {
+    const source = fixture('2026-10-20', { attendance: { revision: 4, lastEventId: 'demo-event' }, rescheduleRevision: 2 });
+    state.api.mockResolvedValueOnce({ appointments: [source] });
+    await mount(); await click('Cancelar cita');
+    expect(renderer.root.findByProps({ 'aria-label': 'Motivo de la cancelación' }).props.value).toBe('');
+    expect(button('Confirmar cancelación').props.disabled).toBe(true);
+    await click('Confirmar cancelación'); expect(writes()).toHaveLength(0);
+    await confirmOwnerCancel(renderer);
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse(writes()[0][1].body)).toEqual({ appointmentId: source.id, requestId: expect.any(String), reviewed: true, reason: 'booking_error',
+      expectedRescheduleRevision: 2, expectedAttendanceRevision: 4, expectedStartAt: source.startAt });
+    expect(content(renderer.root)).not.toContain('booking_error');
+  });
+  it('keeps the original manual block contract without a review', async () => {
+    state.api.mockResolvedValueOnce({ appointments: [fixture('2026-10-20', { type: 'manual_block' })] });
+    await mount(); await click('Cancelar bloqueo');
+    expect(JSON.parse(writes()[0][1].body)).toEqual({ appointmentId: fixture().id });
+  });
+  it('retains the operation on missing proof, isolates a new account, and recovers after reload without a second write', async () => {
+    const storage = mockCancelSession(); const read = state.api.getMockImplementation()!;
+    let receipt: Record<string, unknown> | null = null;
+    state.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') throw new Error('private diagnostic');
+      return path.includes('/cancellation?') ? { receipt } : read(path, init);
+    });
+    await mount(); await reviewCancel();
+    const body = JSON.parse(writes()[0][1].body);
+    const requested = () => reads().filter(([path]) => path.endsWith('/' + body.appointmentId + '/cancellation?requestId=' + body.requestId));
+    expect(requested()).toHaveLength(1);
+    expect(button('Cancelar cita').props.disabled).toBe(true);
+    expect(JSON.stringify([...storage.values()])).not.toMatch(/booking_error|demo-client|Cliente|Servicio|reason/);
+    expect(content(renderer.root)).not.toContain('private diagnostic');
+    await act(async () => renderer.unmount()); state.user = { uid: 'demo-other' }; state.business!.ownerUid = 'demo-other';
+    await mount(); expect(requested()).toHaveLength(1); expect(content(renderer.root)).not.toContain('Comprobar cancelación');
+    await act(async () => renderer.unmount()); state.user = { uid: 'demo-owner' }; state.business!.ownerUid = 'demo-owner';
+    receipt = { ...body, requestId: 'foreign-request', businessId: state.business!.id, recordedAt: Date.now() };
+    await mount(); expect(requested()).toHaveLength(2); expect(button('Cancelar cita').props.disabled).toBe(true);
+    receipt = { ...body, businessId: state.business!.id, recordedAt: Date.now() };
+    await click('Comprobar cancelación'); expect(writes()).toHaveLength(1);
+    expect(storage.size).toBe(0); expect(content(renderer.root)).toContain('Cancelación confirmada');
+  });
+  it('checks proof after an unresponsive write and keeps the original request unmodified', async () => {
+    const patch = deferred<unknown>(); const read = state.api.getMockImplementation()!;
+    state.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') return patch.promise;
+      return path.includes('/cancellation?') ? { receipt: { ...JSON.parse(writes()[0][1].body), businessId: state.business!.id, recordedAt: Date.now() } } : read(path, init);
+    });
+    await mount(); await reviewCancel();
+    const [, init] = writes()[0]; const body = init.body;
+    await act(async () => vi.advanceTimersByTimeAsync(20000));
+    expect(init.signal.aborted).toBe(false);
+    expect(content(renderer.root)).toContain('Cancelación confirmada');
+    expect(date().props.disabled).toBe(false);
+    await act(async () => patch.reject(new Error('late private response')));
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0][1].body).toBe(body);
+    expect(content(renderer.root)).not.toContain('late private response');
+  });
+  it('requires another review after an attendance conflict without replaying the stale command', async () => {
+    const { ApiError } = await import('@/lib/client/api');
+    const storage = mockCancelSession(); await mount();
+    state.api.mockRejectedValueOnce(new ApiError('Private reason', 409, 'CANCEL_SOURCE_CHANGED'));
+    await reviewCancel();
+    expect(storage.size).toBe(0);
+    expect(content(renderer.root)).toContain('La cita cambió');
+    expect(content(renderer.root)).not.toContain('Private reason');
+    await click('Cancelar cita');
+    expect(renderer.root.findByProps({ 'aria-label': 'Motivo de la cancelación' }).props.value).toBe('');
+    expect(writes()).toHaveLength(1);
+  });
+  it('invalidates a review when attendance changes during polling', async () => {
+    await mount(); await click('Cancelar cita');
+    await act(async () => renderer.root.findByProps({ 'aria-label': 'Motivo de la cancelación' }).props.onChange({ target: { value: 'client_requested' } }));
+    const retained = button('Confirmar cancelación').props.onClick;
+    state.api.mockResolvedValue({ appointments: [fixture('2026-10-20', { attendance: { revision: 1, lastEventId: 'demo-evt' } })] });
+    await act(async () => vi.advanceTimersByTimeAsync(15000));
+    await act(async () => retained());
+    expect(writes()).toHaveLength(0);
+    expect(button('Confirmar cancelación')).toBeUndefined();
+  });
 });

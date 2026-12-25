@@ -14,6 +14,7 @@ import { assertOwner, stableDocumentId } from './businesses';
 import { assertConsent } from './consent';
 import { appointmentRescheduleRevision } from './appointment-rescheduling';
 import { clientPolicyKey, clientUidSchema } from './client-policy';
+import { prepareExternalReminderInvalidation } from './external-reminder-jobs';
 import { documentIdSchema } from './schemas';
 import { HttpError } from './http';
 
@@ -42,7 +43,14 @@ function verifiedEvent(value: unknown, eventId: string, businessId: string, appo
   const parsed = appointmentAttendanceEventSchema.safeParse(value);
   if (!parsed.success || parsed.data.businessId !== businessId || parsed.data.appointmentId !== appointmentId
     || attendanceEventId(businessId, appointmentId, parsed.data.actorUid, parsed.data.requestId) !== eventId) throw unverifiable();
-  return parsed.data;
+  const event = parsed.data;
+  const fingerprint = attendanceRequestFingerprint({
+    requestId: event.requestId, expectedRevision: event.sequence - 1,
+    expectedRescheduleRevision: event.source.rescheduleRevision, expectedStatus: event.previousStatus,
+    status: event.status, correctionReason: event.reason === 'initial' ? undefined : event.reason,
+  });
+  if (event.requestFingerprint !== fingerprint) throw unverifiable();
+  return event;
 }
 function metadata(appointment: Appointment) {
   try { return readAttendanceMetadata(appointment); } catch { throw unverifiable(); }
@@ -55,8 +63,17 @@ export async function readVerifiedAttendanceHead(tx: Transaction, db: Database, 
   if (!attendance) return null;
   const snapshot = await tx.get(db.collection('businesses').doc(businessId).collection('attendanceEvents').doc(attendance.lastEventId));
   const head = verifiedEvent(snapshot.data(), attendance.lastEventId, businessId, appointment.id);
-  if (appointment.type !== 'appointment' || head.sequence !== attendance.revision || head.status !== appointment.status || !matchesOccurrence(head, appointment)) throw unverifiable();
-  // Core delivery has no clear operation or legitimate cancelled positive head.
+  // An owner may cancel after withdrawing a result. Cancellation preserves the attendance chain.
+  const cancelledAfterWithdrawal = head.status === 'confirmed' && appointment.status === 'cancelled_by_owner';
+  if (appointment.type !== 'appointment' || head.sequence !== attendance.revision
+    || (head.status !== appointment.status && !cancelledAfterWithdrawal) || !matchesOccurrence(head, appointment)) throw unverifiable();
+  if (head.status === 'confirmed') {
+    const latest = await tx.get(db.collection('businesses').doc(businessId).collection('attendanceEvents')
+      .where('appointmentId', '==', appointment.id).orderBy('sequence', 'desc').limit(2));
+    if (latest.docs.length !== 2 || latest.docs[0].id !== attendance.lastEventId) throw unverifiable();
+    const previous = verifiedEvent(latest.docs[1].data(), latest.docs[1].id, businessId, appointment.id);
+    if (previous.sequence !== head.sequence - 1 || previous.status !== head.previousStatus || !matchesOccurrence(previous, appointment)) throw unverifiable();
+  }
   return head;
 }
 
@@ -114,7 +131,10 @@ export async function updateAppointmentAttendance(owner: ChatActor, businessId: 
     assertOwner(business, owner.uid);
     if (business.id !== businessId || appointment.id !== appointmentId || appointment.tenantId !== businessId) throw unverifiable();
     const attendance = metadata(appointment), head = await readVerifiedAttendanceHead(tx, db, businessId, appointment);
-    if (appointment.type !== 'appointment' || !['confirmed', 'completed', 'no_show'].includes(appointment.status)) throw new HttpError(409, 'Esta cita no admite resultados.', 'ATTENDANCE_UNSUPPORTED');
+    const replayAfterCancellation = receiptDoc.exists && head?.status === 'confirmed' && appointment.status === 'cancelled_by_owner';
+    if (appointment.type !== 'appointment' || (!replayAfterCancellation && !['confirmed', 'completed', 'no_show'].includes(appointment.status))) {
+      throw new HttpError(409, 'Esta cita no admite resultados.', 'ATTENDANCE_UNSUPPORTED');
+    }
     await assertConsent(owner.uid, 'account', undefined, db, tx);
     if (receiptDoc.exists) {
       const receipt = verifiedEvent(receiptDoc.data(), eventId, businessId, appointmentId);
@@ -136,6 +156,12 @@ export async function updateAppointmentAttendance(owner: ChatActor, businessId: 
     const lockRefs = keys.map(key => businessRef.collection('bookingLocks').doc(key));
     const locks = await Promise.all(lockRefs.map(ref => tx.get(ref)));
     const versions = locks.map(lock => lockVersion(lock.data()));
+    // Withdrawing a mark must never schedule another reminder for a past occurrence.
+    const outcome = command.status === 'confirmed' ? appointment.status : command.status;
+    const invalidation = await prepareExternalReminderInvalidation(tx, db, {
+      businessId, appointment, now: Date.now(),
+      reason: outcome === 'completed' ? 'appointment_completed' : 'appointment_no_show',
+    });
     const now = Date.now();
     try { assertAttendanceTransition(appointment, command, now); }
     catch (error) {
@@ -152,6 +178,7 @@ export async function updateAppointmentAttendance(owner: ChatActor, businessId: 
     tx.set(appointmentRef, updated);
     tx.create(eventRef, event);
     for (const [index, ref] of lockRefs.entries()) tx.set(ref, { ...locks[index].data(), version: versions[index] + 1, updatedAt: now });
+    invalidation.apply();
     return { appointment: updated, applied: applied(eventId, event), replayed: false };
   });
 }

@@ -13,6 +13,7 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   isSuperadmin: boolean;
+  scope: 'agendia' | null;
   error: string | null;
   authEpoch: number;
   signingOut: boolean;
@@ -27,7 +28,7 @@ const localEmulators = process.env.NODE_ENV === "development" && process.env.NEX
 const SESSION_VALIDATION_DEADLINE_MS = 10_000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [snapshot, setSnapshot] = useState({ user: null as User | null, loading: true, isSuperadmin: false, error: null as string | null, authEpoch: 0, signingOut: false });
+  const [snapshot, setSnapshot] = useState({ user: null as User | null, loading: true, isSuperadmin: false, scope: null as 'agendia' | null, error: null as string | null, authEpoch: 0, signingOut: false });
   const [consentVersion, setConsentVersion] = useState(0);
   const state = useRef({ active: false, uid: null as string | null, epoch: 0, verified: null as User | null, admin: false, signingOut: false, blocked: false, version: 0, logoutVersion: 0 });
   const deadline = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -42,7 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const invalidate = useCallback((message: string | null, blocked: boolean) => {
     const current = state.current;
     clearPending(); current.version++; current.epoch++; current.verified = null; current.admin = false; current.blocked = blocked;
-    setSnapshot({ user: null, loading: false, isSuperadmin: false, error: message, authEpoch: current.epoch, signingOut: current.signingOut });
+    setSnapshot({ user: null, loading: false, isSuperadmin: false, scope: null, error: message, authEpoch: current.epoch, signingOut: current.signingOut });
   }, [clearPending]);
   const isCurrentSession = useCallback((uid: string, epoch: number) => {
     const current = state.current;
@@ -60,23 +61,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         invalidate(null, false); current.uid = uid;
       }
       if (current.signingOut) return;
-      if (!nextUser) { setSnapshot({ user: null, loading: false, isSuperadmin: false, error: null, authEpoch: current.epoch, signingOut: false }); return; }
+      if (!nextUser) { setSnapshot({ user: null, loading: false, isSuperadmin: false, scope: null, error: null, authEpoch: current.epoch, signingOut: false }); return; }
       if (current.blocked) return;
       const epoch = current.epoch, version = ++current.version;
       const background = current.verified?.uid === uid;
       request.current?.abort();
       const abort = request.current = new AbortController();
       const owns = () => current.active && current.version === version && current.epoch === epoch && current.uid === uid && !current.signingOut && !current.blocked && getFirebaseClient().auth.currentUser?.uid === uid;
-      if (!background) setSnapshot({ user: null, loading: true, isSuperadmin: false, error: null, authEpoch: epoch, signingOut: false });
+      if (!background) setSnapshot({ user: null, loading: true, isSuperadmin: false, scope: null, error: null, authEpoch: epoch, signingOut: false });
       if (deadline.current === null) deadline.current = setTimeout(() => {
         if (current.active && current.epoch === epoch && current.uid === uid && !current.signingOut) invalidate('No se pudo verificar tu sesión a tiempo. Vuelve a iniciar sesión.', true);
       }, SESSION_VALIDATION_DEADLINE_MS);
       try {
-        const session = await apiFetch<{ isSuperadmin: boolean }>('/api/session', { signal: abort.signal }, nextUser.uid);
+        const session = await apiFetch<{ isSuperadmin: boolean; scope?: unknown }>('/api/session', { signal: abort.signal }, nextUser.uid);
         if (!owns()) return;
         if (typeof session?.isSuperadmin !== 'boolean') throw new Error('No se pudo verificar tu sesión.');
         clearPending(); current.verified = nextUser; current.admin = session.isSuperadmin;
-        setSnapshot({ user: nextUser, loading: false, isSuperadmin: session.isSuperadmin, error: null, authEpoch: epoch, signingOut: false });
+        setSnapshot({ user: nextUser, loading: false, isSuperadmin: session.isSuperadmin, scope: session.scope === 'agendia' ? 'agendia' : null, error: null, authEpoch: epoch, signingOut: false });
       } catch (cause) {
         if (owns()) invalidate(errorMessage(cause), true);
       }
@@ -138,7 +139,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
   const effectiveUser = snapshot.user && isCurrentSession(snapshot.user.uid, snapshot.authEpoch) ? snapshot.user : null;
-  return <AuthContext.Provider value={{ ...snapshot, user: effectiveUser, isSuperadmin: Boolean(effectiveUser && snapshot.isSuperadmin), isCurrentSession, invalidateSession, signIn, signInLocal, signOut }}>
+  return <AuthContext.Provider value={{ ...snapshot, user: effectiveUser, isSuperadmin: Boolean(effectiveUser && snapshot.isSuperadmin), scope: effectiveUser ? snapshot.scope : null, isCurrentSession, invalidateSession, signIn, signInLocal, signOut }}>
     {localEmulators && <div role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs text-amber-900">Entorno local · Firebase emulado · datos de negocio temporales</div>}
     <AccountConsentProvider key={snapshot.authEpoch} uid={effectiveUser?.uid} refreshVersion={consentVersion}>{children}</AccountConsentProvider>
   </AuthContext.Provider>;

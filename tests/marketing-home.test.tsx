@@ -65,6 +65,6 @@ describe("marketing entry links", () => {
     "https://agendia-app.pages.dev.example.com",
     "https://localhost",
   ])("rejects an unsafe or unapproved application destination: %s", publicAppUrl => {
-    expect(() => renderToStaticMarkup(createElement(MarketingHome, { standalone: true, publicAppUrl }))).toThrow("SARIN_PUBLIC_APP_URL");
+    expect(() => renderToStaticMarkup(createElement(MarketingHome, { standalone: true, publicAppUrl }))).toThrow("AGENDIA_PUBLIC_APP_URL");
   });
 });

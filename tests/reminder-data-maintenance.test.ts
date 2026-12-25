@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { memoryFirestore } from './memoryFirestore';
 import type { Database } from '@/lib/storage/types';
 import { deleteExportedReminderData, exportReminderData } from '@/lib/server/reminder-data-maintenance';
+import { externalReminderPreferenceDocId } from '@/lib/server/external-reminder-preferences';
 import { createDataTestRuntime } from '../cloudflare/tests/data-runtime.mjs';
 import { createCloudflareDatabase, StorageError } from '@/lib/storage/database';
 import type { DataReadResult, DataCommitResult } from '../shared/data-protocol';
@@ -126,3 +127,179 @@ it.each([false, true])('real D1 supports exact appointment export and deletion w
     expect((await exportReminderData(db, { businessId: 'demo-business' })).documents.map(row => row.path)).toEqual([`${root}/reminderPreferences/alice`, `${root}/reminderReceipts/alice_b`]);
   } finally { await runtime.dispose(); }
 }, 60000);
+
+describe('external reminder private export and guarded deletion (S11)', () => {
+  const now = Date.parse('2030-01-01T12:00:00Z');
+  const jobPath = (id: string) => `externalReminderJobs/${id}`;
+  const receiptPath = (id: string) => `externalReminderControl/${id}`;
+  const extJob = (uid: string, appointmentId: string, businessId = 'demo-business') => ({
+    version: 1,
+    businessId,
+    appointmentId,
+    uid,
+    occurrence: { appointmentId, sourceRevision: 0, sourceStartAt: now + 172_800_000, offsetMinutes: 1440 },
+    dueAt: now + 86_400_000,
+    expiresAt: now + 88_200_000,
+    state: 'pending',
+    createdAt: now - 1000,
+    updatedAt: now - 1000,
+    nextAttemptAt: now + 86_400_000,
+    attempts: 0,
+    leaseToken: null,
+    leaseExpiresAt: null,
+    invalidatedAt: null,
+    firstAttemptAt: null,
+    authorityFingerprint: null,
+    encryptedPayload: null,
+    payloadHash: null,
+    providerId: null,
+    acceptedAt: null,
+    checkAttempts: 0,
+    nextCheckAt: null,
+    reason: null,
+    deliveryState: 'unverified',
+    deliveryUpdatedAt: null,
+    hadAmbiguousAttempt: false,
+    payloadPurgeAt: null,
+    purgeAt: now + 172_800_000 + 30 * 86_400_000,
+  });
+  const extPref = (uid: string, businessId = 'demo-business') => ({
+    version: 1,
+    businessId,
+    uid,
+    revision: 1,
+    enabled: true,
+    channel: 'email',
+    purpose: 'appointment_reminder',
+    offsetMinutes: 1440,
+    emailFingerprint: 'a'.repeat(64),
+    authCutoff: now - 1000,
+    anchors: {
+      account: { revision: 1, fingerprint: 'b'.repeat(64), receiptId: 'consent_acc' },
+      business: { revision: 1, fingerprint: 'c'.repeat(64), receiptId: 'consent_biz' },
+    },
+    noticeVersion: 'external_email_service_v1',
+    acceptedAt: now - 1000,
+    updatedAt: now - 1000,
+  });
+  const extSettings = (ownerUid: string, businessId = 'demo-business') => ({
+    version: 1,
+    businessId,
+    revision: 1,
+    enabled: true,
+    updatedAt: now - 1000,
+    ownerUid,
+    noticeVersion: 'external_email_service_v1',
+  });
+  const cmdReceipt = (actorUid: string, requestId: string, businessId = 'demo-business') => ({
+    version: 1,
+    kind: 'command_receipt',
+    purpose: 'preference',
+    businessId,
+    actorUid,
+    requestId,
+    commandFingerprint: 'd'.repeat(64),
+    applied: { requestId, revision: 1, commandFingerprint: 'd'.repeat(64) },
+    createdAt: now - 1000,
+  });
+  const leaseDoc = {
+    version: 1,
+    kind: 'run_lease',
+    runId: 'run-1',
+    leaseToken: 'tok-1',
+    acquiredAt: now,
+    expiresAt: now + 90_000,
+    updatedAt: now,
+  };
+
+  it('exports and deletes external jobs, preferences, settings, and command receipts on real D1 without touching run_lease or neighbors', async () => {
+    const runtime = await createDataTestRuntime();
+    const db = createCloudflareDatabase(async command => {
+      const response = await runtime.fetch(command), value = await response.json() as DataReadResult | DataCommitResult;
+      if (!response.ok) throw new StorageError(response.status, (value as unknown as { code: string }).code);
+      return value;
+    });
+    const alicePrefId = externalReminderPreferenceDocId('demo-business', 'demo-alice');
+    const bobPrefId = externalReminderPreferenceDocId('demo-business', 'demo-bob');
+    try {
+      await db.collection('businesses').doc('demo-business').collection('externalReminderSettings').doc('current').set(extSettings('demo-owner'));
+      await db.collection('businesses').doc('demo-business').collection('externalReminderPreferences').doc(alicePrefId).set(extPref('demo-alice'));
+      await db.collection('businesses').doc('demo-business').collection('externalReminderPreferences').doc(bobPrefId).set(extPref('demo-bob'));
+      await db.collection('externalReminderJobs').doc('job_alice_a').set(extJob('demo-alice', 'demo-a'));
+      await db.collection('externalReminderJobs').doc('job_bob_b').set(extJob('demo-bob', 'demo-b'));
+      await db.collection('externalReminderControl').doc('rcpt_alice').set(cmdReceipt('demo-alice', 'req-alice-1'));
+      await db.collection('externalReminderControl').doc('dispatch').set(leaseDoc);
+
+      // Appointment scope deletes only job_alice_a
+      const apptExport = await exportReminderData(db, { businessId: 'demo-business', appointmentId: 'demo-a' });
+      expect(apptExport.documents.map(d => d.path)).toEqual([jobPath('job_alice_a')]);
+      expect(await deleteExportedReminderData(db, apptExport)).toEqual({ deleted: 1 });
+      expect((await db.collection('externalReminderJobs').doc('job_alice_a').get()).exists).toBe(false);
+      expect((await db.collection('externalReminderJobs').doc('job_bob_b').get()).exists).toBe(true);
+
+      // Account scope exports/deletes alice preference and receipt without touching bob or run_lease
+      const aliceExport = await exportReminderData(db, { businessId: 'demo-business', ownerUid: 'demo-alice' });
+      expect(aliceExport.documents.map(d => d.path).sort()).toEqual([
+        `${root}/externalReminderPreferences/${alicePrefId}`,
+        receiptPath('rcpt_alice'),
+      ].sort());
+      expect(await deleteExportedReminderData(db, aliceExport)).toEqual({ deleted: 2 });
+      expect((await db.collection('externalReminderControl').doc('dispatch').get()).exists).toBe(true);
+
+      // Business scope exports/deletes remaining settings, bob preference, bob job, preserving run_lease
+      const bizExport = await exportReminderData(db, { businessId: 'demo-business' });
+      expect(bizExport.documents.map(d => d.path).sort()).toEqual([
+        `${root}/externalReminderPreferences/${bobPrefId}`,
+        `${root}/externalReminderSettings/current`,
+        jobPath('job_bob_b'),
+      ].sort());
+      expect(await deleteExportedReminderData(db, bizExport)).toEqual({ deleted: 3 });
+      expect((await db.collection('externalReminderControl').doc('dispatch').get()).exists).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
+  }, 60000);
+
+  it('exports and deletes external jobs with encryptedPayload and preserves daily_budget records', async () => {
+    const runtime = await createDataTestRuntime();
+    const db = createCloudflareDatabase(async command => {
+      const response = await runtime.fetch(command), value = await response.json() as DataReadResult | DataCommitResult;
+      if (!response.ok) throw new StorageError(response.status, (value as unknown as { code: string }).code);
+      return value;
+    });
+    const budgetDoc = {
+      version: 1,
+      kind: 'daily_budget',
+      dayUtc: '2030-01-01',
+      scope: 'business',
+      businessId: 'demo-business',
+      count: 1,
+      limit: 20,
+      updatedAt: now,
+    };
+    const encryptedJob = {
+      ...extJob('demo-alice', 'demo-enc'),
+      state: 'sending',
+      leaseToken: 'lease-enc-1',
+      leaseExpiresAt: now + 90_000,
+      firstAttemptAt: now,
+      attempts: 1,
+      authorityFingerprint: 'e'.repeat(64),
+      payloadHash: 'f'.repeat(64),
+      payloadPurgeAt: now + 88_200_000,
+      encryptedPayload: { version: 1, iv: 'AAAAAAAAAAAAAAAA', tag: 'BBBBBBBBBBBBBBBBBBBBBB==', data: 'CCCC' },
+    };
+    try {
+      await db.collection('externalReminderJobs').doc('job_alice_enc').set(encryptedJob);
+      await db.collection('externalReminderControl').doc('budget_demo').set(budgetDoc);
+
+      const exported = await exportReminderData(db, { businessId: 'demo-business', ownerUid: 'demo-alice' });
+      expect(exported.documents.map(d => d.path)).toEqual([jobPath('job_alice_enc')]);
+      expect(await deleteExportedReminderData(db, exported)).toEqual({ deleted: 1 });
+      expect((await db.collection('externalReminderJobs').doc('job_alice_enc').get()).exists).toBe(false);
+      expect((await db.collection('externalReminderControl').doc('budget_demo').get()).exists).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
+  }, 60000);
+});

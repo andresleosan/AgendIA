@@ -52,7 +52,7 @@ export function createLinkHarness(firebase: FirebaseFixture) {
   const button = (label: string) => root().findAllByType('button').find(node => text(node) === label)!;
   const writes = () => transport.mock.calls.filter(([path, init]) => path === '/api/platform-whatsapp/link' && ['POST', 'DELETE'].includes(init?.method ?? 'GET'));
   const command = () => root().findAllByType('code')[0]?.children.join('') ?? null;
-  const scope = () => root().findByProps({ 'aria-label': 'Vincular mi WhatsApp con SarinBot' });
+  const scope = () => root().findByProps({ 'aria-label': 'WhatsApp de soporte compartido' });
   async function mount(view: ReactElement = createElement(PlatformWhatsAppLink), login = true) {
     await act(async () => { renderer = create(createElement(AuthProvider, { children: createElement(Fragment, null, createElement(Capture), view) })); });
     if (login) await emit(user); else await emit(null);

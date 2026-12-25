@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": ["src/agendia-api.ts", "src/recovery-env.d.ts", "agendia-configuration.d.ts"]
+}

@@ -1,4 +1,5 @@
 import 'server-only';
+import { assertVisitCanReschedule, hasArrived } from './appointment-visit';
 import { z } from 'zod';
 import type { Appointment, Business, TenantService } from '@/types/firestore';
 import type { ChatActor } from '@/types/chat';
@@ -17,11 +18,16 @@ import { appointmentRescheduleRevision, appointmentRescheduleFingerprint } from 
 import { assertOwner, stableDocumentId } from './businesses';
 import { assertConsent } from './consent';
 import { readBookingDataPolicy } from './booking-data-policy';
+import { assertBookingAdmission } from './booking-admission';
 import { bookingSubjectHash } from './booking-subject-consent';
 import { clientPolicyKey, clientUidSchema } from './client-policy';
 import { prepareBookingActionAdmission } from './booking-action-admission';
 import { readVerifiedAttendanceHead } from './appointment-attendance';
+import { readBookingTimePolicy } from './booking-time-rules';
+import { assertBookingTimeBinding, assertTimeTarget, bookingTimeBinding, bookingTimeBindingSchema, readAppointmentTerms } from './booking-time-terms';
 import { readResourceSchedulePolicy, resourceDayScheduleFingerprint } from './resource-schedules';
+import { externalReminderPreferenceDocId, parseExternalReminderPreferenceRecord } from './external-reminder-preferences';
+import { isExternalEmailPrepareEnabled, prepareExternalReminderInvalidation, prepareExternalReminderJob } from './external-reminder-jobs';
 import { businessConfigSchema, documentIdSchema, requestIdSchema } from './schemas';
 import { HttpError } from './http';
 
@@ -33,9 +39,11 @@ const timestamp = z.number().int().positive().safe();
 const recordSchema = ownerRescheduleProposalViewSchema.extend({
   version: z.literal(1), actorUid: clientUidSchema.refine(value => !/[\u0000-\u001f\u007f]/.test(value)),
   commandFingerprint: hash, catalogFingerprint: hash, resourceScheduleFingerprint: hash,
+  bookingTimeBinding: bookingTimeBindingSchema.optional(),
   createdAt: timestamp, state: z.enum(['prepared', 'closed', 'applied']), result: rescheduleResultSchema.nullable(),
   closedAt: timestamp.optional(), closedReason: z.literal('expired').optional(),
 }).strict().refine(value => value.expiresAt === value.createdAt + 600000
+  && (!Object.hasOwn(value, 'bookingTimeBinding') || value.bookingTimeBinding !== undefined)
   && (value.state === 'applied' ? value.result !== null : value.result === null)
   && (value.state === 'closed' ? value.closedAt !== undefined && value.closedAt >= value.expiresAt && value.closedReason === 'expired'
     : value.closedAt === undefined && value.closedReason === undefined));
@@ -82,16 +90,18 @@ function currentService(business: Business, source: Appointment): TenantService 
   return parsed.success ? parsed.data : null;
 }
 async function sourceState(tx: Transaction, db: Database, business: Business, source: Appointment, now: number): Promise<OwnerRescheduleSource> {
+  // The owner keeps the original terms, including legacy absence, without applying a client cutoff.
+  readAppointmentTerms(source);
   const revision = appointmentRescheduleRevision(source);
   if (revision >= Number.MAX_SAFE_INTEGER - 1) throw unverifiable();
   const head = await readVerifiedAttendanceHead(tx, db, business.id, source);
   const { capability } = await readBookingDataPolicy(business.id, db, tx);
   const beneficiary = source.beneficiary === undefined ? null : bookingBeneficiarySchema.safeParse(source.beneficiary);
-  const restricted = capability.dataMode !== 'general' || capability.representedMinorsEnabled
+  const restricted = capability.admission !== 'active' || capability.dataMode !== 'general' || capability.representedMinorsEnabled
     || (beneficiary !== null && (!beneficiary.success || beneficiary.data.kind !== 'self'))
     || Object.prototype.hasOwnProperty.call(source, 'subjectAuthorization') || Object.prototype.hasOwnProperty.call(source, 'representationReview');
   const reason = source.type !== 'appointment' || source.status !== 'confirmed' ? 'unsupported_source'
-    : head || source.startAt <= now ? 'source_started'
+    : head || hasArrived(source) || source.startAt <= now ? 'source_started'
     : restricted ? 'restricted_policy'
     : !currentService(business, source) ? 'service_unavailable'
     : !business.sarinConfig?.onboardingCompleted || !business.slug ? 'business_unconfigured'
@@ -99,6 +109,7 @@ async function sourceState(tx: Transaction, db: Database, business: Business, so
   return { appointment: source, expectation: { sourceRevision: revision, sourceFingerprint: appointmentRescheduleFingerprint(source) }, eligible: reason === null, reason };
 }
 function assertWritable(state: OwnerRescheduleSource, expectation: OwnerRescheduleExpectation, now: number, business: Business) {
+  assertVisitCanReschedule(state.appointment);
   if (state.expectation.sourceRevision !== expectation.sourceRevision || state.expectation.sourceFingerprint !== expectation.sourceFingerprint) throw changed();
   if (state.appointment.startAt <= now || state.reason === 'source_started') throw conflict('SOURCE_STARTED', 'La cita ya comenzó; no se puede cambiar su horario.');
   if (!state.eligible) {
@@ -119,11 +130,12 @@ function targetCatalog(business: Business, source: Appointment, resourceId: stri
   return { service, resource: resource.data };
 }
 async function destinationContext(tx: Transaction, db: Database, business: Business, source: Appointment, dateKey: string, resourceId?: string) {
+  const bookingTimePolicy = await readBookingTimePolicy(tx, business.id, db);
   const policy = await readResourceSchedulePolicy(tx, business.id, db);
   let query = db.collection('businesses').doc(business.id).collection('appointments').where('dateKey', '==', dateKey).where('status', '==', 'confirmed');
   if (resourceId) query = query.where('resourceId', '==', resourceId);
   const appointments = await tx.get(query);
-  return { policy, appointments: appointments.docs.filter(doc => doc.id !== source.id).map(doc => doc.data() as Appointment) };
+  return { policy, bookingTimePolicy, appointments: appointments.docs.filter(doc => doc.id !== source.id).map(doc => doc.data() as Appointment) };
 }
 function recovery(record: ProposalRecord, appointment: Appointment): OwnerRescheduleRecovery {
   const parsed = ownerRescheduleRecoverySchema.safeParse({ proposal: view(record), state: record.state, appointment, result: record.result });
@@ -147,7 +159,7 @@ export async function readOwnerRescheduleAvailability(owner: ChatActor, business
     if (input.resourceId) targetCatalog(business, source, input.resourceId);
     const context = await destinationContext(tx, db, business, source, input.dateKey, input.resourceId), now = Date.now();
     assertWritable(state, input, now, business); assertHorizon(input.dateKey, now);
-    return getAvailableSlots({ tenant: business, resourceSchedulePolicy: context.policy, dateKey: input.dateKey, serviceId: source.serviceId!, resourceId: input.resourceId, existingAppointments: context.appointments, now });
+    return getAvailableSlots({ tenant: business, resourceSchedulePolicy: context.policy, bookingTimePolicy: context.bookingTimePolicy, bookingTimeMode: 'owner_reschedule', dateKey: input.dateKey, serviceId: source.serviceId!, resourceId: input.resourceId, existingAppointments: context.appointments, now });
   });
 }
 export async function prepareOwnerReschedule(owner: ChatActor, businessId: string, appointmentId: string, supplied: OwnerRescheduleCommand, db: Database = getAdminDb()): Promise<{ proposal: OwnerRescheduleProposalView; replayed: boolean }> {
@@ -161,6 +173,7 @@ export async function prepareOwnerReschedule(owner: ChatActor, businessId: strin
       recovery(record, source);
       return { proposal: view(record), replayed: true };
     }
+    await assertBookingAdmission(tx, business, 'proposal', db);
     const state = await sourceState(tx, db, business, source, Date.now()); assertWritable(state, input, Date.now(), business);
     await assertConsent(owner.uid, 'account', undefined, db, tx);
     const { selection } = input, catalog = targetCatalog(business, source, selection.resourceId);
@@ -168,7 +181,7 @@ export async function prepareOwnerReschedule(owner: ChatActor, businessId: strin
     const context = await destinationContext(tx, db, business, source, selection.dateKey, selection.resourceId);
     const admit = await prepareBookingActionAdmission(tx, db, owner.uid, businessId, 'proposal', `owner-reschedule:${input.requestId}`);
     const now = Date.now(); assertWritable(state, input, now, business); assertHorizon(selection.dateKey, now);
-    if (!getAvailableSlots({ tenant: business, resourceSchedulePolicy: context.policy, ...selection, serviceId: catalog.service.id, existingAppointments: context.appointments, now }).some(item => item.resourceId === selection.resourceId && item.slots.includes(selection.startTimeStr))) throw new HttpError(409, 'El horario ya no está disponible. Consulta otra hora.');
+    if (!getAvailableSlots({ tenant: business, resourceSchedulePolicy: context.policy, bookingTimePolicy: context.bookingTimePolicy, bookingTimeMode: 'owner_reschedule', ...selection, serviceId: catalog.service.id, existingAppointments: context.appointments, now }).some(item => item.resourceId === selection.resourceId && item.slots.includes(selection.startTimeStr))) throw new HttpError(409, 'El horario ya no está disponible. Consulta otra hora.');
     const startAt = toColombiaTimestamp(selection.dateKey, selection.startTimeStr), endAt = startAt + catalog.service.durationMinutes * 60000;
     const record: ProposalRecord = recordSchema.parse({
       version: 1, id, businessId, appointmentId, requestId: input.requestId, sourceRevision: input.sourceRevision, sourceFingerprint: input.sourceFingerprint,
@@ -177,6 +190,7 @@ export async function prepareOwnerReschedule(owner: ChatActor, businessId: strin
       target: { ...selection, serviceId: catalog.service.id, serviceName: catalog.service.name, resourceName: catalog.resource.name, endTimeStr: toTimeStr(toMinutes(selection.startTimeStr) + catalog.service.durationMinutes), startAt, endAt, reservedUntilAt: endAt + catalog.service.bufferMinutes * 60000,
         durationMinutes: catalog.service.durationMinutes, bufferMinutes: catalog.service.bufferMinutes, priceCOP: catalog.service.price },
       actorUid: owner.uid, commandFingerprint: fingerprint, catalogFingerprint: bookingSubjectHash(catalog), resourceScheduleFingerprint: resourceDayScheduleFingerprint(business, context.policy, selection.resourceId, selection.dateKey),
+      bookingTimeBinding: bookingTimeBinding(context.bookingTimePolicy),
       createdAt: now, expiresAt: now + 600000, state: 'prepared', result: null,
     });
     admit(); tx.create(ref, record); return { proposal: view(record), replayed: false };
@@ -204,18 +218,20 @@ export async function confirmOwnerReschedule(owner: ChatActor, businessId: strin
     if (record.state === 'closed') return null;
     const close = (now: number) => { tx.set(ref, { ...record, state: 'closed', closedAt: now, closedReason: 'expired' }); return null; };
     if (record.expiresAt <= Date.now()) return close(Date.now());
+    await assertBookingAdmission(tx, business, 'reschedule', db);
     const state = await sourceState(tx, db, business, source, Date.now()); assertWritable(state, record, Date.now(), business);
     await assertConsent(owner.uid, 'account', undefined, db, tx);
     const target = record.target, catalog = targetCatalog(business, source, target.resourceId);
     if (bookingSubjectHash(catalog) !== record.catalogFingerprint) throw conflict('CATALOG_CHANGED', 'El servicio o profesional cambió. Revisa una propuesta nueva.');
     const context = await destinationContext(tx, db, business, source, target.dateKey, target.resourceId);
+    assertBookingTimeBinding(record.bookingTimeBinding, context.bookingTimePolicy);
     if (resourceDayScheduleFingerprint(business, context.policy, target.resourceId, target.dateKey) !== record.resourceScheduleFingerprint) throw conflict('SCHEDULE_CHANGED', 'Los horarios cambiaron. Revisa una propuesta nueva.');
     const keys = [...new Set([`${source.dateKey}_${source.resourceId}`, `${target.dateKey}_${target.resourceId}`, ...(source.client ? [`client_${clientPolicyKey(source.client.uid)}`] : [])])];
     const lockRefs = keys.map(key => db.collection('businesses').doc(businessId).collection('bookingLocks').doc(key));
     const locks = await Promise.all(lockRefs.map(lock => tx.get(lock))), now = Date.now();
     if (record.expiresAt <= now) return close(now);
     assertWritable(state, record, now, business); assertHorizon(target.dateKey, now);
-    if (!getAvailableSlots({ tenant: business, resourceSchedulePolicy: context.policy, dateKey: target.dateKey, resourceId: target.resourceId, serviceId: catalog.service.id, existingAppointments: context.appointments, now }).some(item => item.resourceId === target.resourceId && item.slots.includes(target.startTimeStr))) throw new HttpError(409, 'El horario ya no está disponible. Consulta otra hora.');
+    if (!getAvailableSlots({ tenant: business, resourceSchedulePolicy: context.policy, bookingTimePolicy: context.bookingTimePolicy, bookingTimeMode: 'owner_reschedule', dateKey: target.dateKey, resourceId: target.resourceId, serviceId: catalog.service.id, existingAppointments: context.appointments, now }).some(item => item.resourceId === target.resourceId && item.slots.includes(target.startTimeStr))) throw new HttpError(409, 'El horario ya no está disponible. Consulta otra hora.');
     const versions = locks.map(lock => {
       if (!lock.exists) return 0;
       const version = lock.data()?.version;
@@ -223,12 +239,43 @@ export async function confirmOwnerReschedule(owner: ChatActor, businessId: strin
       return version as number;
     });
     const appointment: Appointment = { ...source, dateKey: target.dateKey, startTimeStr: target.startTimeStr, endTimeStr: target.endTimeStr, startAt: target.startAt, endAt: target.endAt, reservedUntilAt: target.reservedUntilAt,
-      resourceId: target.resourceId, serviceName: target.serviceName, price: target.priceCOP, rescheduleRevision: record.sourceRevision + 1, lastRescheduleProposalId: record.id, rescheduledAt: now };
-    const rescheduleResult = rescheduleResultSchema.parse({ proposalId: record.id, appointmentId: source.id, revision: record.sourceRevision + 1, dateKey: target.dateKey, startTimeStr: target.startTimeStr, resourceId: target.resourceId, startAt: target.startAt, endAt: target.endAt, confirmedAt: now });
+      resourceId: target.resourceId, serviceName: target.serviceName, price: target.priceCOP, rescheduleRevision: record.sourceRevision + 1, lastRescheduleProposalId: record.id };
+    delete appointment.visit;
+    const invalidation = await prepareExternalReminderInvalidation(tx, db, {
+      businessId,
+      appointment: source,
+      now,
+      reason: 'appointment_rescheduled',
+    });
+    let preparedJob: { apply: () => void } | undefined;
+    if (isExternalEmailPrepareEnabled() && appointment.client?.uid) {
+      const prefRef = db.collection('businesses').doc(businessId).collection('externalReminderPreferences').doc(externalReminderPreferenceDocId(businessId, appointment.client.uid));
+      const [bookingPolicy, prefDoc] = await Promise.all([
+        readBookingDataPolicy(businessId, db, tx),
+        tx.get(prefRef),
+      ]);
+      const preference = parseExternalReminderPreferenceRecord(prefDoc.data(), businessId, appointment.client.uid);
+      preparedJob = await prepareExternalReminderJob(tx, db, {
+        business,
+        appointment,
+        bookingPolicy,
+        preference,
+        now,
+      });
+    }
+    // Reminder invalidation also reads storage when sending is disabled.
+    const confirmedAt = Date.now();
+    if (record.expiresAt <= confirmedAt) return close(confirmedAt);
+    assertWritable(state, record, confirmedAt, business);
+    assertTimeTarget(context.bookingTimePolicy, target, confirmedAt, 'owner_reschedule');
+    appointment.rescheduledAt = confirmedAt;
+    const rescheduleResult = rescheduleResultSchema.parse({ proposalId: record.id, appointmentId: source.id, revision: record.sourceRevision + 1, dateKey: target.dateKey, startTimeStr: target.startTimeStr, resourceId: target.resourceId, startAt: target.startAt, endAt: target.endAt, confirmedAt });
     recovery({ ...record, state: 'applied', result: rescheduleResult }, appointment);
-    for (const [index, lock] of lockRefs.entries()) tx.set(lock, { version: versions[index] + 1, updatedAt: now });
+    for (const [index, lock] of lockRefs.entries()) tx.set(lock, { version: versions[index] + 1, updatedAt: confirmedAt });
     tx.set(db.collection('businesses').doc(businessId).collection('appointments').doc(source.id), appointment);
     tx.set(ref, { ...record, state: 'applied', result: rescheduleResult });
+    invalidation.apply();
+    preparedJob?.apply();
     return { appointment, rescheduleResult, replayed: false };
   });
   if (!result) throw conflict('PROPOSAL_CLOSED', 'La propuesta venció y quedó cerrada. Consulta el origen de nuevo.');

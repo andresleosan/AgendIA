@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { isCommercialApiRequest } from '../worker.mjs';
+import { isAgendiaApiRequest, isCommercialApiRequest } from '../worker.mjs';
 
 test('gateway covers the inherited commercial API methods without admitting administration', async () => {
   const root = fileURLToPath(new URL('../../src/app/', import.meta.url));
@@ -20,7 +20,17 @@ test('gateway covers the inherited commercial API methods without admitting admi
       const blocked = /^\/api\/(?:admin|internal|whatsapp)(?:\/|$)/.test(route);
       for (const method of methods) {
         checked++;
-        assert.equal(isCommercialApiRequest(new Request('https://agendia-app.pages.dev' + route, { method })), !blocked, method + ' ' + route);
+        const ownAdmin = ['/api/admin', '/api/admin/payment-accounts', '/api/admin/booking-data-policy'].includes(route);
+        const independentOnly = [
+          '/api/businesses/demo_id/inbox',
+          '/api/businesses/demo_id/catalog',
+          '/api/businesses/demo_id/manual-appointments',
+          '/api/businesses/demo_id/appointments/demo_id/cancellation',
+          '/api/businesses/demo_id/appointments/demo_id/visit',
+        ].includes(route);
+        const independent = ownAdmin || (!blocked && !route.startsWith('/api/platform-whatsapp/'));
+        assert.equal(isAgendiaApiRequest(new Request('https://agendia-app.pages.dev' + route, { method })), independent, 'AgendIA ' + method + ' ' + route);
+        assert.equal(isCommercialApiRequest(new Request('https://agendia-app.pages.dev' + route, { method })), !blocked && !independentOnly, method + ' ' + route);
       }
     }
   }

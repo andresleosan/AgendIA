@@ -37,7 +37,7 @@ describe('owner guided configuration integration', () => {
   const update = () => act(async () => renderer.update(view()));
   it('does not mount an AI conversation until the owner explicitly chooses it', async () => {
     await act(async () => { renderer = create(createElement(OwnerConfigurationProvider, { children: createElement(OnboardingPage) })); });
-    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para SarinBot' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toHaveLength(0);
   });
 
   it('verifies ownership with a fresh read before rendering private configuration or logo', async () => {
@@ -151,7 +151,7 @@ describe('owner guided configuration integration', () => {
     state.ready = false;
     await mount();
     expect(renderer.root.findAllByType(OwnerConfigurationWorkspace)).toHaveLength(1);
-    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para SarinBot' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toHaveLength(0);
     expect(posts()).toHaveLength(0);
   });
 

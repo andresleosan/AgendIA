@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getAvailableSlots } from '../src/lib/sarin/availability';
+import { DEFAULT_BOOKING_TIME_POLICY } from '@/lib/booking-time-rules';
 import { emptyResourceSchedulePolicy } from '@/lib/resource-schedules';
 import type { Appointment, Tenant } from '../src/types/firestore';
 
@@ -14,8 +15,9 @@ const appointment = {
   startAt: Date.parse('2030-01-07T09:00:00-05:00'), endAt: Date.parse('2030-01-07T09:30:00-05:00'),
   reservedUntilAt: Date.parse('2030-01-07T09:45:00-05:00'), status: 'confirmed',
 } as Appointment;
+const fixtureNow = Date.parse('2030-01-06T15:00:00Z');
 function slots(existingAppointments: Appointment[] = [], dateKey = '2030-01-07') {
-  return getAvailableSlots({ tenant, resourceSchedulePolicy: emptyResourceSchedulePolicy(tenant.id), dateKey, serviceId: 'cut', existingAppointments })[0]?.slots ?? [];
+  return getAvailableSlots({ tenant, resourceSchedulePolicy: emptyResourceSchedulePolicy(tenant.id), bookingTimePolicy: DEFAULT_BOOKING_TIME_POLICY, bookingTimeMode: 'client_booking', dateKey, serviceId: 'cut', existingAppointments, now: fixtureNow })[0]?.slots ?? [];
 }
 
 describe('real availability boundaries', () => {
@@ -37,6 +39,6 @@ describe('real availability boundaries', () => {
     expect(slots([], '2030-02-30')).toEqual([]);
   });
   it('rejects a zero step instead of looping forever', () => {
-    expect(() => getAvailableSlots({ tenant, resourceSchedulePolicy: emptyResourceSchedulePolicy(tenant.id), dateKey: '2030-01-07', serviceId: 'cut', existingAppointments: [], stepMinutes: 0 })).toThrow();
+    expect(() => getAvailableSlots({ tenant, resourceSchedulePolicy: emptyResourceSchedulePolicy(tenant.id), bookingTimePolicy: DEFAULT_BOOKING_TIME_POLICY, bookingTimeMode: 'client_booking', dateKey: '2030-01-07', serviceId: 'cut', existingAppointments: [], stepMinutes: 0, now: fixtureNow })).toThrow();
   });
 });

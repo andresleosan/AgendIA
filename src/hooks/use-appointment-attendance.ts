@@ -3,7 +3,7 @@
 import { useEffect, useReducer, useRef } from 'react';
 import { z } from 'zod';
 import { apiFetch, ApiError, errorMessage } from '@/lib/client/api';
-import { appointmentAttendanceCommandSchema, appointmentAttendanceEventSchema, assertAttendanceTransition, type AttendanceCommand, type AttendanceHistoryPage, type AttendanceStatus, type AttendanceUpdateResult } from '@/lib/appointment-attendance';
+import { appointmentAttendanceCommandSchema, appointmentAttendanceEventSchema, assertAttendanceTransition, type AttendanceCommand, type AttendanceHistoryPage, type AttendanceTargetStatus, type AttendanceUpdateResult } from '@/lib/appointment-attendance';
 import type { Appointment } from '@/types/firestore';
 import { ownerApiFetch, type OwnerRequestScope } from '@/lib/client/owner-request-scope';
 
@@ -18,8 +18,9 @@ const appointmentSchema = z.object({
   startTimeStr: z.string(), endTimeStr: z.string(), createdAt: z.number().finite(), createdBy: z.enum(['sarin_client', 'sarin_owner', 'manual_panel']),
   rescheduleRevision: revision.optional(), attendance: z.object({ revision: revision.min(1), lastEventId: eventId }).strict().optional(),
 }).passthrough().refine(appointment => appointment.startAt < appointment.endAt && appointment.endAt <= appointment.reservedUntilAt
-  && (!appointment.attendance || appointment.status === 'completed' || appointment.status === 'no_show'));
-const updateSchema = z.object({ appointment: appointmentSchema, applied: z.object({ eventId, requestId: z.string().min(1), revision: revision.min(1), status: z.enum(['completed', 'no_show']), recordedAt: positive }).strict(), replayed: z.boolean() }).strict();
+  && (!appointment.attendance || appointment.status === 'completed' || appointment.status === 'no_show'
+    || (appointment.attendance.revision > 1 && (appointment.status === 'confirmed' || appointment.status === 'cancelled_by_owner'))));
+const updateSchema = z.object({ appointment: appointmentSchema, applied: z.object({ eventId, requestId: z.string().min(1), revision: revision.min(1), status: z.enum(['confirmed', 'completed', 'no_show']), recordedAt: positive }).strict(), replayed: z.boolean() }).strict();
 const historySchema = z.object({ appointment: appointmentSchema, events: z.array(appointmentAttendanceEventSchema).max(20), nextBeforeRevision: revision.min(1).nullable() }).strict();
 const UNKNOWN = 'El resultado es desconocido. El servidor puede haberlo guardado. Reintenta la comprobación con la misma solicitud.';
 const INVALID = 'No se pudo comprobar el resultado.';
@@ -37,14 +38,30 @@ export function preserveNewerAppointmentResults(saved: Appointment, known: Appoi
   if (!sameOccurrence) return saved;
 
   const version = (value: number | undefined) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  const newerAttendance = !!known.attendance && version(known.attendance.revision) > version(saved.attendance?.revision);
+  const cancelledAfterWithdrawal = known.status === 'cancelled_by_owner' && saved.status === 'confirmed'
+    && !!known.attendance && known.attendance.revision === saved.attendance?.revision && known.attendance.lastEventId === saved.attendance.lastEventId;
+  const newerAttendance = cancelledAfterWithdrawal || (!!known.attendance && version(known.attendance.revision) > version(saved.attendance?.revision));
   const newerRepresentation = !!known.representationReview && version(known.representationReview.revision) > version(saved.representationReview?.revision);
-  if (!newerAttendance && !newerRepresentation) return saved;
+  const newerVisit = !!known.visit && version(known.visit.revision) > version(saved.visit?.revision);
+  if (!newerAttendance && !newerRepresentation && !newerVisit) return saved;
   return {
     ...saved,
     ...(newerAttendance ? { status: known.status, attendance: known.attendance } : {}),
+    ...(newerVisit ? { visit: known.visit } : {}),
     ...(newerRepresentation ? { representationReview: known.representationReview } : {}),
   };
+}
+
+function agreesWithOutcome(status: Appointment['status'], outcome: AttendanceTargetStatus) {
+  return status === outcome || (status === 'cancelled_by_owner' && outcome === 'confirmed');
+}
+
+function sameHead(appointment: Appointment, page: AttendanceHistoryPage) {
+  const verified = page.appointment;
+  return appointment.id === verified.id && appointment.tenantId === verified.tenantId && appointment.dateKey === verified.dateKey
+    && appointment.startAt === verified.startAt && appointment.endAt === verified.endAt && appointment.reservedUntilAt === verified.reservedUntilAt
+    && appointment.resourceId === verified.resourceId && (appointment.rescheduleRevision ?? 0) === (verified.rescheduleRevision ?? 0)
+    && appointment.attendance?.revision === verified.attendance?.revision && appointment.attendance?.lastEventId === verified.attendance?.lastEventId;
 }
 
 function parseUpdate(value: unknown, scope: AttendanceScope, command: AttendanceCommand): AttendanceUpdateResult {
@@ -52,13 +69,13 @@ function parseUpdate(value: unknown, scope: AttendanceScope, command: Attendance
   if (!matches(result.appointment, scope) || result.applied.requestId !== command.requestId || result.applied.status !== command.status
     || result.applied.revision !== command.expectedRevision + 1 || (result.appointment.attendance?.revision ?? 0) < result.applied.revision
     || (result.appointment.rescheduleRevision ?? 0) !== command.expectedRescheduleRevision || result.applied.recordedAt < result.appointment.reservedUntilAt
-    || (result.appointment.attendance?.revision === result.applied.revision && (result.appointment.status !== result.applied.status || result.appointment.attendance.lastEventId !== result.applied.eventId))) throw new Error(INVALID);
+    || (result.appointment.attendance?.revision === result.applied.revision && (!agreesWithOutcome(result.appointment.status, result.applied.status) || result.appointment.attendance.lastEventId !== result.applied.eventId))) throw new Error(INVALID);
   return result as AttendanceUpdateResult;
 }
 function parseHistory(value: unknown, scope: AttendanceScope, before?: number): AttendanceHistoryPage {
   const page = historySchema.parse(value);
   if (!matches(page.appointment, scope) || (before !== undefined && before > (page.appointment.attendance?.revision ?? 0))) throw new Error(INVALID);
-  if (before === undefined && page.events.length && page.events[0].status !== page.appointment.status) throw new Error(INVALID);
+  if (before === undefined && page.events.length && !agreesWithOutcome(page.appointment.status, page.events[0].status)) throw new Error(INVALID);
   let upper = before ?? (page.appointment.attendance?.revision ?? 0) + 1;
   for (let index = 0; index < page.events.length; index++) {
     const event = page.events[index];
@@ -150,7 +167,15 @@ export function useAppointmentAttendance({ scope, appointment, enabled, requestS
       if (current.write === controller) { current.write = null; current.busy = false; publish(); }
     }
   }
-  async function submit(status: AttendanceStatus, correctionReason?: 'recording_error') {
+  function canWithdraw() {
+    const page = current.history, source = current.appointment;
+    return !!page && !current.historyLoading && !current.historyError && !!source.attendance
+      && (source.status === 'completed' || source.status === 'no_show') && sameHead(source, page)
+      && page.appointment.status === source.status && page.events[0]?.status === source.status
+      && page.events[0].sequence === source.attendance.revision;
+  }
+  async function submit(status: AttendanceTargetStatus, correctionReason?: 'recording_error') {
+    if (status === 'confirmed' && !canWithdraw()) return null;
     if (!active() || current.busy || current.pending || current.blocked || (requestContext.current && !requestContext.current.canStartAction())) return null;
     const command = appointmentAttendanceCommandSchema.safeParse({ requestId: crypto.randomUUID(), expectedRevision: current.appointment.attendance?.revision ?? 0,
       expectedRescheduleRevision: current.appointment.rescheduleRevision ?? 0, expectedStatus: current.appointment.status, status, ...(correctionReason ? { correctionReason } : {}) });
@@ -172,6 +197,11 @@ export function useAppointmentAttendance({ scope, appointment, enabled, requestS
         : apiFetch<unknown>(path + (beforeRevision === undefined ? '' : `?beforeRevision=${beforeRevision}`), { signal: controller.signal }, scope.ownerUid, () => active() && current.historyVersion === version && !controller.signal.aborted, status => denied(status, controller)));
       if (!active() || current.historyVersion !== version || controller.signal.aborted) return;
       const page = parseHistory(response, scope, beforeRevision);
+      const latest = current.appointment;
+      const observed = latest.attendance?.revision ?? 0, received = page.appointment.attendance?.revision ?? 0;
+      if (received < observed || (received === observed && (!sameHead(latest, page)
+        || (latest.status === 'cancelled_by_owner' && page.appointment.status !== latest.status)))
+        || (beforeRevision !== undefined && previous && !sameHead(previous.appointment, page))) throw new Error(INVALID);
       if (beforeRevision !== undefined && previous?.events.length && page.events.length
         && previous.events[previous.events.length - 1].previousStatus !== page.events[0].status) throw new Error(INVALID);
       current.history = beforeRevision === undefined ? page : { ...page, events: [...(previous?.events ?? []), ...page.events] };
@@ -185,5 +215,5 @@ export function useAppointmentAttendance({ scope, appointment, enabled, requestS
       if (current.read === controller) { current.read = null; current.historyLoading = false; publish(); }
     }
   }
-  return { busy: current.busy, get hasPending() { return current.pending !== null; }, error: current.error, result: current.result, history: current.history, historyLoading: current.historyLoading, historyError: current.historyError, submit, retryPending: send, loadHistory };
+  return { busy: current.busy, canWithdraw: canWithdraw(), get hasPending() { return current.pending !== null; }, error: current.error, result: current.result, history: current.history, historyLoading: current.historyLoading, historyError: current.historyError, submit, retryPending: send, loadHistory };
 }

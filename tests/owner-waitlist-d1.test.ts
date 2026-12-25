@@ -6,6 +6,7 @@ import type { DataCommand, DataReadResult, DataCommitResult } from '../shared/da
 import { ownerWaitlistFixture, ownerWaitlistNow, seedOwnerWaitlistRows } from './owner-waitlist-contract';
 import { subjectAdmin } from './represented-booking-contract';
 import { acceptSyntheticConsent } from './consent-fixtures';
+import { memoryFirestore } from './memoryFirestore';
 import { readOwnerWaitlistPage, updateOwnerWaitlistReview } from '@/lib/server/owner-waitlist';
 import { cancelWaitlist, parseCanonicalWaitlistRecord } from '@/lib/server/waitlist';
 import { exportWaitlistData, deleteExportedWaitlistData, deleteExportedWaitlistDataBatch, reconcileWaitlistDataErasure } from '@/lib/server/waitlist-data-maintenance';
@@ -72,11 +73,13 @@ it('snapshotImportAndReversePreserveCanonicalReviewRequestAndTombstoneMetadata',
   try{await copy.db.exec(buildImportSql(bundle));const rows=(await copy.db.prepare('SELECT * FROM app_documents ORDER BY path').all()).results;const reverse=buildReversePlan({baseline,rows,blobs:[],revision:1});expect(reverse.deletionCandidates).toEqual([]);expect(reverse.upserts).toHaveLength(documents.length);const restoredMarker=reverse.upserts.find((r:any)=>r.update.name.endsWith('/waitlistOwnerReviews/'+f.entryId)).update.fields;const expectedMarker=baseline.documents.find(r=>r.name.endsWith('/waitlistOwnerReviews/'+f.entryId))!.fields;expect(canonicalJson(restoredMarker)).toBe(canonicalJson(expectedMarker));const restored=JSON.parse(documents.find(r=>r.path.endsWith('/waitlistRequests/'+f.recordId))!.data);expect(parseCanonicalWaitlistRecord(f.recordId,restored,f.business.id).request).toBeNull();}finally{await copy.dispose();}
 },60000);
 it('previousWorkerWithoutReviewChildRejectsBeforeWritesAndKeepsExistingWaitlist',async()=>{
+  const mem=memoryFirestore();const f=await ownerWaitlistFixture(mem.db);await acceptSyntheticConsent(mem.db,f.owner.uid);
   await runtime.dispose();runtime=await createDataTestRuntime({previousOwnerWaitlistChildren:true});db=connect('primary');
-  const f=await ownerWaitlistFixture(db);await acceptSyntheticConsent(db,f.owner.uid);
+  await db.runTransaction(async tx=>{for(const [docPath,entry] of mem.rows){const parts=docPath.split('/');if(parts.length===2)tx.set(db.collection(parts[0]).doc(parts[1]),entry.data);else if(parts.length===4)tx.set(db.collection(parts[0]).doc(parts[1]).collection(parts[2]).doc(parts[3]),entry.data);}});
+  const ref=db.collection('businesses').doc(f.business.id).collection('waitlistRequests').doc(f.recordId);
   const before=(await runtime.db.prepare('SELECT * FROM app_documents ORDER BY path').all()).results;
   await expect(updateOwnerWaitlistReview(f.owner,f.business.id,f.recordId,{requestId:'previous-worker-review',entryId:f.entryId,expectedWaitlistRevision:1,expectedReviewRevision:0,reviewed:true},db)).rejects.toMatchObject({status:503});
-  expect((await runtime.db.prepare('SELECT * FROM app_documents ORDER BY path').all()).results).toEqual(before);expect((await f.ref.get()).data()?.request.id).toBe(f.entryId);
+  expect((await runtime.db.prepare('SELECT * FROM app_documents ORDER BY path').all()).results).toEqual(before);expect((await ref.get()).data()?.request.id).toBe(f.entryId);
 },60000);
 it('privateAccountExportBeyond1000UsesDocumentIdIndexAndVerifiedResumable100WriteBatches',async()=>{
   const f=await ownerWaitlistFixture(db),collection=db.collection('businesses').doc(f.business.id).collection('waitlistOwnerReviews');

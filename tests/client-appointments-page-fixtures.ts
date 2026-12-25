@@ -4,7 +4,7 @@ import { clientAppointmentSchema, clientAppointmentInView, compareClientAppointm
 export function clientAppointmentsFixture(rows: Appointment[], path: string, init?: RequestInit, uid?: string) {
   const businessId = path.split('/')[3], clientUid = uid ?? rows.find(row => row.tenantId === businessId)?.client?.uid ?? 'synthetic-client';
   const own = rows.filter(row => clientAppointmentSchema.safeParse(row).success && row.tenantId === businessId && row.type === 'appointment' && row.client?.uid === clientUid);
-  if (!path.endsWith('/query')) return { appointment: own.find(row => row.id === decodeURIComponent(path.split('/').at(-1)!)) };
+  if (!path.endsWith('/query')) return { serverNow: Date.now(), appointment: own.find(row => row.id === decodeURIComponent(path.split('/').at(-1)!)) };
   const query: ClientAppointmentsQuery = JSON.parse(String(init?.body ?? '{"version":1,"view":"upcoming"}'));
   const asOf = query.cursor?.asOf ?? Date.now(), dateKey = query.dateKey ?? null;
   const matches = own.filter(row => clientAppointmentInView(row, query.view, asOf, dateKey)).sort((a, b) => compareClientAppointments(query.view, a, b))

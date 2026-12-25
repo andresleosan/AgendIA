@@ -1,5 +1,9 @@
-# Continuar desde AgendIA
+# Continuar en AgendIA
 
-Usa `/avanzar` o lee la [entrada de AgendIA](../../../.agents/skills/avanzar/SKILL.md). Desde la raíz de AgendIA puedes consultar la tarea y verificar ambas fuentes con `node .agents/skills/avanzar/scripts/check-plan.mjs --next`.
+El plan propio de AgendIA está en [docs/implementation/agendia/PLAN.md](../agendia/PLAN.md). Ejecuta `/avanzar` con la [skill local](../../../.agents/skills/avanzar/SKILL.md) o consulta la tarea desde la raíz del repositorio.
 
-La guía y el único estado de progreso están en `E:/Proyectos/Sarin Bot/docs/implementation/fresha/`. El selector distingue trabajo de Sarin Bot, AgendIA y tareas mixtas. Las referencias históricas de este repositorio no gobiernan la ejecución.
+```sh
+node .agents/skills/avanzar/scripts/check-plan.mjs --next
+```
+
+El [registro de AgendIA](../agendia/tasks.json) es la única autoridad de progreso de este proyecto. Las referencias históricas de Fresha se concilian por contrato y propiedad de cada tarea.

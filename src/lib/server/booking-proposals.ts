@@ -1,4 +1,7 @@
 import 'server-only';
+import { readBookingTimePolicy } from './booking-time-rules';
+import { clientAppointmentDeadlineAt, type BookingTimePolicy } from '@/lib/booking-time-rules';
+import { assertBookingTimeBinding, assertTimeTarget, bookingTimeBinding, bookingTimeBindingSchema, readAppointmentTerms, termsForNewAppointment } from './booking-time-terms';
 import { readResourceSchedulePolicy } from './resource-schedules';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -10,23 +13,27 @@ import { isSubscriptionAllowed } from '@/lib/sarin/subscription';
 import { getAvailableSlots, toColombiaTimestamp, toMinutes, toTimeStr } from '@/lib/sarin/availability';
 import { stableDocumentId } from './businesses';
 import { assertClientCanBook } from './client-policy';
-import { createAppointmentInTransaction } from './bookings';
+import { prepareAppointmentInTransaction } from './bookings';
 import { businessConfigSchema, bookingSchema, documentIdSchema, requestIdSchema, type BookingInput } from './schemas';
 import { HttpError } from './http';
 import { assertConsent } from './consent';
 import { bookingSubjectCaseSchema, bookingBeneficiarySchema, type StructuredProposalContext, type ValidatedBookingSubject } from '@/lib/booking-subject';
 import { readBookingDataPolicy, assertBookingIntakePolicy } from './booking-data-policy';
+import { assertBookingAdmission } from './booking-admission';
 import { assertBookingSubjectConsent, bookingSubjectHash } from './booking-subject-consent';
 import { prepareBookingActionAdmission } from './booking-action-admission';
 import { appointmentRescheduleViewSchema, rescheduleResultSchema, type RescheduleResult } from '@/lib/appointment-reschedule';
 import { appointmentRescheduleFingerprint, assertRescheduleAccess, assertRescheduleSource, currentRescheduleService, readRescheduleSource, resolveRescheduleSubject, rescheduleAppointmentInTransaction, type AppointmentRescheduleContext, type AppointmentRescheduleMetadata } from './appointment-rescheduling';
 import { assertClientCanReschedule } from './client-policy';
 import type { QuotaEffectHooks } from './response-quota-store';
+
 const selectionSchema = bookingSchema.pick({ dateKey: true, startTimeStr: true, serviceId: true, resourceId: true });
 const rescheduleMetadataSchema = appointmentRescheduleViewSchema.extend({ sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/), requestId: requestIdSchema }).strict();
 const legacyProposalSchema = z.object({ version: z.literal(1), id: documentIdSchema, businessId: documentIdSchema, actorUid: z.string().min(1).max(128), selection: selectionSchema,
   service: businessConfigSchema.shape.services.element, resource: businessConfigSchema.shape.resources.element, intakeFields: businessConfigSchema.shape.intakeFields,
   createdAt: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative(), appointmentId: documentIdSchema.nullable(),
+  bookingTimeBinding: bookingTimeBindingSchema.optional(),
+  policyRevision: z.number().int().nonnegative().safe().optional(),
   reschedule: rescheduleMetadataSchema.optional(), rescheduleResult: rescheduleResultSchema.optional(), closedAt: z.number().int().nonnegative().safe().optional(),
 }).strict();
 const authorizationSchema = z.object({ receiptId: documentIdSchema, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), policyRevision: z.number().int().nonnegative().safe() }).strict();
@@ -34,13 +41,41 @@ const proposalSchema = z.discriminatedUnion('version', [legacyProposalSchema, le
 type Proposal = z.infer<typeof proposalSchema>;
 export const proposalRequestKey = (uid: string, businessId: string, requestId: string) => `request_${stableDocumentId('proposal-request', businessId, uid, requestId)}`;
 function parse(value: unknown): Proposal {
-  const parsed = proposalSchema.safeParse(value); if (!parsed.success) throw new HttpError(503, 'No se pudo validar la propuesta de reserva.'); return parsed.data;
+  const parsed = proposalSchema.safeParse(value);
+  if (!parsed.success || (Object.hasOwn(parsed.data, 'bookingTimeBinding') && parsed.data.bookingTimeBinding === undefined)) {
+    throw new HttpError(503, 'No se pudo validar la propuesta de reserva.');
+  }
+  return parsed.data;
+}
+
+function assertPendingWindow(proposal: Proposal, policy: BookingTimePolicy, now: number): void {
+  if (proposal.closedAt !== undefined || proposal.expiresAt <= now) {
+    throw new HttpError(409, 'La propuesta venció. Consulta otra vez la disponibilidad.', 'BOOKING_PROPOSAL_EXPIRED');
+  }
+  assertBookingTimeBinding(proposal.bookingTimeBinding, policy);
+  const { dateKey, startTimeStr } = proposal.selection;
+  assertTimeTarget(policy, { dateKey, startAt: toColombiaTimestamp(dateKey, startTimeStr) }, now);
 }
 function view(proposal: Proposal): BookingProposalView {
   const reschedule = proposal.reschedule ? (({ sourceFingerprint: _private, requestId: _request, ...publicView }) => publicView)(proposal.reschedule) : undefined;
   return { id: proposal.id, businessId: proposal.businessId, serviceName: proposal.service.name, resourceName: proposal.resource.name, dateKey: proposal.selection.dateKey, startTimeStr: proposal.selection.startTimeStr,
     endTimeStr: toTimeStr(toMinutes(proposal.selection.startTimeStr) + proposal.service.durationMinutes), priceCOP: proposal.service.price, expiresAt: proposal.expiresAt, intakeFields: proposal.intakeFields, ...(proposal.version === 2 ? { subjectCase: proposal.subjectCase } : {}), ...(reschedule ? { reschedule } : {}) };
 }
+function pendingView(proposal: Proposal, policy: BookingTimePolicy, serverNow: number, source?: Appointment): BookingProposalView {
+  // The source agreement survives rescheduling. The active policy only limits the destination window.
+  const { dateKey, startTimeStr } = proposal.selection;
+  const bookingTimeTerms = source ? readAppointmentTerms(source) : termsForNewAppointment(policy);
+  const target = { dateKey, startAt: toColombiaTimestamp(dateKey, startTimeStr), bookingTimeTerms };
+  return { ...view(proposal), timing: {
+    minAdvanceMinutes: policy.rules.minAdvanceMinutes,
+    maxHorizonDays: policy.rules.maxHorizonDays,
+    rescheduleDeadlineAt: clientAppointmentDeadlineAt(target, 'reschedule'),
+    cancelDeadlineAt: clientAppointmentDeadlineAt(target, 'cancel'),
+    termsSource: source ? (Object.hasOwn(source, 'bookingTimeTerms') ? 'snapshot' : 'legacy') : 'new',
+    serverNow,
+  } };
+}
+
 export async function createBookingProposal(user: ChatActor, businessId: string, input: Pick<BookingInput, 'dateKey' | 'startTimeStr' | 'serviceId' | 'resourceId'>, requestId: string, db: Database = getAdminDb(), suppliedSubject?: StructuredProposalContext, reschedule?: AppointmentRescheduleContext, quota?: QuotaEffectHooks): Promise<BookingProposalView> {
   documentIdSchema.parse(businessId); requestIdSchema.parse(requestId);
   const requestedSelection = selectionSchema.parse(input), id = randomBytes(24).toString('base64url');
@@ -63,22 +98,29 @@ export async function createBookingProposal(user: ChatActor, businessId: string,
     }
     if (!businessDoc.exists) throw new HttpError(404, 'El negocio no existe.');
     const business = businessDoc.data() as Business;
+    const capability = await assertBookingAdmission(tx, business, 'proposal', db);
     const source = reschedule ? await readRescheduleSource(tx, user, businessId, reschedule, db) : undefined;
     const selection = source ? { ...requestedSelection, serviceId: currentRescheduleService(business, source).id } : requestedSelection;
     await assertConsent(user.uid, 'account', undefined, db, tx);
     await assertConsent(user.uid, 'business_client', business, db, tx);
-    const { capability } = await readBookingDataPolicy(businessId, db, tx);
     const subject = source ? resolveRescheduleSubject(source, reschedule?.case, capability, requestId) : supplied;
     if (!subject && capability.dataMode === 'health') throw new HttpError(409, 'Utiliza el formulario para esta reserva.', 'STRUCTURED_BOOKING_REQUIRED');
     const authorization = subject ? await assertBookingSubjectConsent(tx, user, business, subject.case, db) : null;
     await assertBookingIntakePolicy(tx, businessId, business.sarinConfig.intakeFields, db);
     if (source) await assertClientCanReschedule(tx, business, user.uid, db);
     if (previous) {
-      if (previous.version === 2 && (previous.policyRevision !== capability.revision || bookingSubjectHash(previous.authorization) !== bookingSubjectHash(authorization))) throw new HttpError(409, 'La política o autorización cambió. Inicia una nueva reserva.', 'BOOKING_PROPOSAL_CHANGED');
+      if ((previous.policyRevision !== undefined && previous.policyRevision !== capability.revision) || (previous.version === 2 && (previous.policyRevision !== capability.revision || bookingSubjectHash(previous.authorization) !== bookingSubjectHash(authorization)))) throw new HttpError(409, 'La política o autorización cambió. Inicia una nueva reserva.', 'BOOKING_PROPOSAL_CHANGED');
       if (source && (appointmentRescheduleFingerprint(source) !== previous.reschedule?.sourceFingerprint || (previous.version === 2 && previous.beneficiaryHash !== bookingSubjectHash(subject?.beneficiary)))) throw new HttpError(409, 'La cita cambió. Actualiza Mis citas.', 'RESCHEDULE_SOURCE_CHANGED');
-      if (source && reschedule) { const now = Date.now(); assertRescheduleSource(source, user, businessId, reschedule, now); assertRescheduleAccess(business, now); }
-      const apply = await quota?.prepare(tx, { kind: 'proposal', id: previous.id }); apply?.();
-      return view(previous);
+      const policy = await readBookingTimePolicy(tx, businessId, db);
+      const apply = await quota?.prepare(tx, { kind: 'proposal', id: previous.id });
+      const checkedAt = Date.now();
+      assertPendingWindow(previous, policy, checkedAt);
+      if (source && reschedule) {
+        assertRescheduleSource(source, user, businessId, reschedule, checkedAt);
+        assertRescheduleAccess(business, checkedAt);
+      }
+      apply?.();
+      return pendingView(previous, policy, checkedAt, source);
     }
     if (!business.sarinConfig.onboardingCompleted || !business.slug) throw new HttpError(403, 'El negocio todavía no está configurado.');
     if (!source) {
@@ -90,16 +132,26 @@ export async function createBookingProposal(user: ChatActor, businessId: string,
     if (source && source.dateKey === selection.dateKey && source.startTimeStr === selection.startTimeStr && source.resourceId === selection.resourceId) throw new HttpError(400, 'Selecciona un horario o profesional diferente.', 'RESCHEDULE_NO_CHANGE');
     const appointments = await tx.get(businessRef.collection('appointments').where('dateKey', '==', selection.dateKey).where('resourceId', '==', selection.resourceId).where('status', '==', 'confirmed'));
     const admit = subject || source ? await prepareBookingActionAdmission(tx, db, user.uid, businessId, 'proposal', requestId) : null;
+    const bookingTimePolicy = await readBookingTimePolicy(tx, business.id, db);
+    const resourceSchedulePolicy = await readResourceSchedulePolicy(tx, business.id, db);
     const now = Date.now();
     if (source && reschedule) { assertRescheduleSource(source, user, businessId, reschedule, now); assertRescheduleAccess(business, now); }
     if (toColombiaTimestamp(selection.dateKey, '00:00') > now + 366 * 86400000) throw new HttpError(400, 'Puedes reservar hasta un año por adelantado.');
-    if (!getAvailableSlots({ resourceSchedulePolicy: await readResourceSchedulePolicy(tx, business.id, db), tenant: business, ...selection, existingAppointments: appointments.docs.filter(doc => doc.id !== source?.id).map(doc => doc.data() as Appointment), now }).some(item => item.slots.includes(selection.startTimeStr))) throw new HttpError(409, 'El horario ya no está disponible.');
+    if (!getAvailableSlots({ resourceSchedulePolicy, bookingTimePolicy, bookingTimeMode: 'client_booking', tenant: business, ...selection, existingAppointments: appointments.docs.filter(doc => doc.id !== source?.id).map(doc => doc.data() as Appointment), now }).some(item => item.slots.includes(selection.startTimeStr))) throw new HttpError(409, 'El horario ya no está disponible.');
     const metadata: AppointmentRescheduleMetadata | undefined = source && reschedule ? { appointmentId: source.id, sourceRevision: reschedule.sourceRevision, sourceFingerprint: appointmentRescheduleFingerprint(source), requestId, source: { dateKey: source.dateKey, startTimeStr: source.startTimeStr, endTimeStr: source.endTimeStr, resourceId: source.resourceId, ...(business.resources.find(item => item.id === source.resourceId)?.name ? { resourceName: business.resources.find(item => item.id === source.resourceId)!.name } : {}), ...(source.price !== undefined ? { priceCOP: source.price } : {}) }, targetServiceId: service.id, targetResourceId: resource.id } : undefined;
-    const proposal: Proposal = proposalSchema.parse({ version: subject ? 2 : 1, id, businessId, actorUid: user.uid, selection, service, resource, intakeFields: subject && (capability.dataMode === 'health' || subject.case.subjectKind === 'represented_minor') ? [] : business.sarinConfig.intakeFields, createdAt: now, expiresAt: now + 600000, appointmentId: null,
-      ...(subject ? { subjectCase: subject.case, beneficiaryHash: bookingSubjectHash(subject.beneficiary), policyRevision: capability.revision, authorization } : {}), ...(metadata ? { reschedule: metadata } : {}) });
+    const proposal: Proposal = proposalSchema.parse({ version: subject ? 2 : 1, id, businessId, actorUid: user.uid, selection, service, resource, intakeFields: subject && (capability.dataMode === 'health' || subject.case.subjectKind === 'represented_minor') ? [] : business.sarinConfig.intakeFields, createdAt: now, expiresAt: now + 600000, appointmentId: null, policyRevision: capability.revision,
+      bookingTimeBinding: bookingTimeBinding(bookingTimePolicy),
+      ...(subject ? { subjectCase: subject.case, beneficiaryHash: bookingSubjectHash(subject.beneficiary), authorization } : {}), ...(metadata ? { reschedule: metadata } : {}) });
     const applyQuota = await quota?.prepare(tx, { kind: 'proposal', id });
+    const checkedAt = Date.now();
+    assertPendingWindow(proposal, bookingTimePolicy, checkedAt);
+    if (!source && !isSubscriptionAllowed(business, checkedAt)) throw new HttpError(402, 'La suscripción del negocio ya no permite reservar.');
+    if (source && reschedule) {
+      assertRescheduleSource(source, user, businessId, reschedule, checkedAt);
+      assertRescheduleAccess(business, checkedAt);
+    }
     admit?.(); tx.create(collection.doc(id), proposal); tx.create(requestRef, { actorUid: user.uid, businessId, selection, proposalId: id, ...(metadata ? { reschedule: metadata } : {}) }); applyQuota?.();
-    return view(proposal);
+    return pendingView(proposal, bookingTimePolicy, checkedAt, source);
   });
 }
 type ProposalContact = { clientPhone: unknown; intakeAnswers: unknown; beneficiary?: unknown };
@@ -121,20 +173,19 @@ export async function confirmBookingProposalDetailed(user: ChatActor, businessId
     }
     const now = Date.now();
     if ((proposal.version === 2 || proposal.reschedule) && (proposal.closedAt !== undefined || proposal.expiresAt <= now)) {
-      // Commit a terminal state that conflicts with an older confirmation.
-      // Throwing inside the transaction would roll this closure back.
       if (proposal.closedAt === undefined) tx.set(ref, { ...proposal, closedAt: now });
       return null;
     }
     if (proposal.expiresAt <= now) throw new HttpError(409, 'La propuesta venció. Consulta otra vez la disponibilidad.', 'BOOKING_PROPOSAL_EXPIRED');
     if (!businessDoc.exists) throw new HttpError(404, 'El negocio no existe.');
     const business = businessDoc.data() as Business;
+    const capability = await assertBookingAdmission(tx, business, 'appointment', db);
+    if (proposal.version === 1 && capability.dataMode === 'health') throw new HttpError(409, 'Utiliza el formulario para esta reserva.', 'STRUCTURED_BOOKING_REQUIRED');
+    if (proposal.version === 1 && proposal.policyRevision !== undefined && proposal.policyRevision !== capability.revision) throw new HttpError(409, 'La política o autorización cambió. Inicia una nueva reserva.', 'BOOKING_PROPOSAL_CHANGED');
     if (proposal.reschedule) {
       const mapping = (await tx.get(db.collection('bookingProposals').doc(proposalRequestKey(user.uid, businessId, proposal.reschedule.requestId)))).data();
       if (!mapping || mapping.actorUid !== user.uid || mapping.businessId !== businessId || mapping.proposalId !== proposal.id || bookingSubjectHash(mapping.selection) !== bookingSubjectHash(proposal.selection) || bookingSubjectHash(mapping.reschedule ?? null) !== bookingSubjectHash(proposal.reschedule) || (proposal.version === 2 && proposal.subjectCase.bookingRequestId !== proposal.reschedule.requestId)) throw new HttpError(503, 'No se pudo validar la referencia del cambio de horario.');
     }
-    const { capability } = await readBookingDataPolicy(businessId, db, tx);
-    if (proposal.version === 1 && capability.dataMode === 'health') throw new HttpError(409, 'Utiliza el formulario para esta reserva.', 'STRUCTURED_BOOKING_REQUIRED');
     let subject: ValidatedBookingSubject | undefined;
     if (proposal.version === 2) {
       const beneficiary = bookingBeneficiarySchema.parse(contact.beneficiary);
@@ -150,14 +201,24 @@ export async function confirmBookingProposalDetailed(user: ChatActor, businessId
     const current = { service: service.success ? service.data : null, resource: resource.success ? resource.data : null, intakeFields: businessConfigSchema.shape.intakeFields.parse(business.sarinConfig.intakeFields) };
     if (bookingSubjectHash(current) !== bookingSubjectHash({ service: proposal.service, resource: proposal.resource, intakeFields: proposal.intakeFields })) throw new HttpError(409, 'El catálogo cambió. Solicita una propuesta actualizada.', 'BOOKING_PROPOSAL_CHANGED');
     if (proposal.reschedule) {
-      const result = await rescheduleAppointmentInTransaction(tx, user, business, proposal.selection, proposal.id, proposal.reschedule, proposal.expiresAt, contact, db, subject);
+      const result = await rescheduleAppointmentInTransaction(tx, user, business, proposal.selection, proposal.id, proposal.reschedule, proposal.expiresAt, contact, db, subject, proposal.bookingTimeBinding);
       if (!result) { tx.set(ref, { ...proposal, closedAt: Date.now() }); return null; }
       tx.set(ref, { ...proposal, appointmentId: result.appointment.id, rescheduleResult: result.rescheduleResult });
       return result;
     }
     const input = bookingSchema.parse({ ...proposal.selection, clientPhone: contact.clientPhone, intakeAnswers: contact.intakeAnswers });
     if (Object.keys(input.intakeAnswers).some(key => !proposal.intakeFields.some(field => field.key === key))) throw new HttpError(400, 'Las respuestas no corresponden a los campos de esta propuesta.');
-    const appointment = await createAppointmentInTransaction(tx, user, business, input, `proposal-${proposal.id}`, db, now, subject);
+    const prepared = await prepareAppointmentInTransaction(tx, user, business, input, `proposal-${proposal.id}`, db, now, subject, proposal);
+    if (prepared.kind === 'new') {
+      const checkedAt = Date.now();
+      if (proposal.expiresAt <= checkedAt) {
+        if (proposal.version === 1) throw new HttpError(409, 'La propuesta venció. Consulta otra vez la disponibilidad.', 'BOOKING_PROPOSAL_EXPIRED');
+        tx.set(ref, { ...proposal, closedAt: checkedAt });
+        return null;
+      }
+      prepared.apply(checkedAt);
+    }
+    const { appointment } = prepared;
     tx.set(ref, { ...proposal, appointmentId: appointment.id });
     return { appointment };
   });
@@ -168,12 +229,29 @@ export async function confirmBookingProposal(user: ChatActor, businessId: string
   return (await confirmBookingProposalDetailed(user, businessId, proposalId, contact, db)).appointment;
 }
 export async function recoverBookingProposal(user: ChatActor, businessId: string, requestId: string, db: Database = getAdminDb()): Promise<{ proposal: BookingProposalView; appointment?: Appointment } | null> {
-  const mapping = (await db.collection('bookingProposals').doc(proposalRequestKey(user.uid, businessId, requestId)).get()).data();
-  if (!mapping) return null;
-  if (mapping.actorUid !== user.uid || mapping.businessId !== businessId) throw new HttpError(403, 'La propuesta pertenece a otra cuenta.');
-  const proposal = parse((await db.collection('bookingProposals').doc(documentIdSchema.parse(mapping.proposalId)).get()).data());
-  if (proposal.actorUid !== user.uid || proposal.businessId !== businessId) throw new HttpError(503, 'No se pudo validar la propuesta.');
-  const appointment = proposal.appointmentId ? (await db.collection('businesses').doc(businessId).collection('appointments').doc(proposal.appointmentId).get()).data() as Appointment | undefined : undefined;
-  if (proposal.appointmentId && (!appointment || appointment.client?.uid !== user.uid || appointment.tenantId !== businessId)) throw new HttpError(503, 'No se pudo recuperar la cita.');
-  return { proposal: view(proposal), ...(appointment ? { appointment } : {}) };
+  return db.runTransaction(async tx => {
+    const proposals = db.collection('bookingProposals');
+    const mapping = (await tx.get(proposals.doc(proposalRequestKey(user.uid, businessId, requestId)))).data();
+    if (!mapping) return null;
+    if (mapping.actorUid !== user.uid || mapping.businessId !== businessId) throw new HttpError(403, 'La propuesta pertenece a otra cuenta.');
+    const proposal = parse((await tx.get(proposals.doc(documentIdSchema.parse(mapping.proposalId)))).data());
+    if (proposal.id !== mapping.proposalId || proposal.actorUid !== user.uid || proposal.businessId !== businessId) throw new HttpError(503, 'No se pudo validar la propuesta.');
+    if (proposal.appointmentId) {
+      const ref = db.collection('businesses').doc(businessId).collection('appointments').doc(proposal.appointmentId);
+      const appointment = (await tx.get(ref)).data() as Appointment | undefined;
+      if (!appointment || appointment.client?.uid !== user.uid || appointment.tenantId !== businessId) throw new HttpError(503, 'No se pudo recuperar la cita.');
+      return { proposal: view(proposal), appointment };
+    }
+    // An expired offer is still a durable chat receipt. Keep its original ID and TTL.
+    if (proposal.closedAt !== undefined || proposal.expiresAt <= Date.now()) return { proposal: view(proposal) };
+    // Never re-offer a still actionable slot on different terms.
+    const policy = await readBookingTimePolicy(tx, businessId, db);
+    const source = proposal.reschedule ? await readRescheduleSource(tx, user, businessId, proposal.reschedule, db) : undefined;
+    if (source && appointmentRescheduleFingerprint(source) !== proposal.reschedule?.sourceFingerprint) {
+      throw new HttpError(409, 'La cita cambió. Actualiza Mis citas.', 'RESCHEDULE_SOURCE_CHANGED');
+    }
+    const now = Date.now();
+    assertPendingWindow(proposal, policy, now);
+    return { proposal: pendingView(proposal, policy, now, source) };
+  });
 }

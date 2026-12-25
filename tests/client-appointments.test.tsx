@@ -1,4 +1,5 @@
 vi.mock('@/components/auth-provider', () => ({ useAuth: () => ({ authEpoch: 1, isCurrentSession: () => true }) }));
+import { clientAppointmentDateKey } from '@/lib/client-appointments-pagination';
 import { clientAppointmentsFixture } from './client-appointments-page-fixtures';
 import { act, createElement } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
@@ -25,7 +26,7 @@ const props = { businessId: "business-fixture", businessName: "Barbería de prue
 const text = (node: ReactTestInstance | string): string => typeof node === "string" ? node : node.children.map(text).join("");
 function appointment(id: string, start: string, status: Appointment["status"] = "confirmed", extra: Partial<Appointment> = {}): Appointment {
   const startAt = Date.parse(start);
-  return { id: id.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9_-]/g, '-'), tenantId: props.businessId, type: "appointment", status, dateKey: "2026-10-16", startAt, endAt: startAt + 30 * 60000, reservedUntilAt: startAt + 40 * 60000, startTimeStr: "10:00", endTimeStr: "10:30", serviceName: id, resourceId: "chair", serviceId: "haircut", client: { uid: props.userId, name: "Cliente", email: "cliente@example.invalid", intakeAnswers: {} }, createdBy: "sarin_client", createdAt: now - 86400000, ...extra };
+  return { id: id.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9_-]/g, '-'), tenantId: props.businessId, type: "appointment", status, dateKey: clientAppointmentDateKey(startAt), startAt, endAt: startAt + 30 * 60000, reservedUntilAt: startAt + 40 * 60000, startTimeStr: "10:00", endTimeStr: "10:30", serviceName: id, resourceId: "chair", serviceId: "haircut", client: { uid: props.userId, name: "Cliente", email: "cliente@example.invalid", intakeAnswers: {} }, createdBy: "sarin_client", createdAt: now - 86400000, ...extra };
 }
 const button = (renderer: ReactTestRenderer, label: string) => renderer.root.findAllByType("button").find(node => text(node) === label)!;
 const cards = (renderer: ReactTestRenderer) => renderer.root.findAllByType("article");
@@ -103,7 +104,7 @@ describe("the customer's appointments within one business", () => {
     let cancellation!: Promise<void>;
     await act(async () => { cancellation = confirm.props.onClick(); });
     expect(vi.mocked(apiFetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
-    expect(apiFetch).toHaveBeenCalledWith("/api/businesses/business-fixture/appointments", { method: "PATCH", body: JSON.stringify({ appointmentId: "Corte-confirmado" }) }, props.userId, expect.any(Function));
+    expect(apiFetch).toHaveBeenCalledWith("/api/businesses/business-fixture/appointments", { method: "PATCH", body: JSON.stringify({ appointmentId: "Corte-confirmado", expectedStartAt: state.rows[0].startAt, expectedRescheduleRevision: 0 }) }, props.userId, expect.any(Function));
     expect(button(renderer, "Cancelando…").props.disabled).toBe(true);
     await act(async () => { confirm.props.onClick(); });
     expect(vi.mocked(apiFetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);

@@ -1,0 +1,417 @@
+{
+  "schemaVersion": 1,
+  "repository": "andresleosan/AgendIA",
+  "revision": 55,
+  "currentTaskId": "AG-CLOUD",
+  "tasks": [
+    {
+      "id": "AG-DB",
+      "title": "Crear el esquema local de datos de AgendIA",
+      "dependsOn": [],
+      "acceptance": "Aplicar las migraciones de D1 a una base vacía de prueba y repetirlas sin pérdida. Comprobar aislamiento por negocio, integridad y separación de los archivos privados.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "D1 local inicializada dos veces, sin duplicar el marcador de admisión. Miniflare verificó el esquema nuevo, separación por negocio, conflictos, idempotencia, R2 privado y quick_check. Sin datos de producción."
+      }
+    },
+    {
+      "id": "AG-AUTH",
+      "title": "Comprobar identidad y permisos propios",
+      "dependsOn": [
+        "AG-DB"
+      ],
+      "acceptance": "Validar el emisor, la audiencia, el UID y los permisos del proyecto de AgendIA con identidades sintéticas. Denegar credenciales ajenas, usuarios revocados y acceso cruzado entre negocios.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Vitest agendia-api con identidad sintética. Se exige token no revocado del emisor y audiencia de AgendIA, coincidencia de sujeto y UID y correo verificado para rol propio. 401 y 403 para credenciales ajenas y permisos cruzados. Ningún UID real asignado."
+      }
+    },
+    {
+      "id": "AG-API",
+      "title": "Probar la API propia de AgendIA en local",
+      "dependsOn": [
+        "AG-AUTH"
+      ],
+      "acceptance": "Ejecutar agendia-api contra datos sintéticos. Comprobar contratos, autorización y errores. Verificar que una reserva concurrente o reintentada no duplica citas.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Contenedor agendia-api aislado con --network none. Sin sesión devuelve 401 y las rutas excluidas 404. En D1 efímera, dos clientes compiten por una hora y un reintento conserva una sola reserva. D1 y R2 remotos vacíos."
+      }
+    },
+    {
+      "id": "AG-ADMIN",
+      "title": "Separar la administración de AgendIA",
+      "dependsOn": [
+        "AG-API"
+      ],
+      "acceptance": "Usar permisos administrativos propios y una superficie protegida de AgendIA. Probar la lectura y gestión de negocios, el rechazo sin sesión y la separación frente al Hub. No exponer credenciales al cliente.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Panel /admin/agendia con roles propios, negocios, pagos y clasificación. Pruebas de API y sesión, 60 pruebas de UI y facturación. En D1, dos modificaciones de una misma revisión devuelven 200 y 409, con metadatos privados. Sin configurar destinos reales."
+      }
+    },
+    {
+      "id": "AG-ROUTES",
+      "title": "Conectar interfaz, gateway y API en pruebas",
+      "dependsOn": [
+        "AG-ADMIN"
+      ],
+      "acceptance": "Probar la ruta desde agendia-web a agendia-api. Inventariar métodos usados por las pantallas. Rechazar rutas desconocidas, origen falso, acceso público a administración e intentos de eludir el gateway. Mantener intacta la configuración productiva hasta el cambio autorizado.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Pasaron 14 pruebas del gateway y 20 de los Workers. Inventario de rutas, origen, sesión y perfiles incompatibles. Wrangler dry-run de ambos servicios y smoke de contenedores sin red. El perfil productivo anterior se mantiene."
+      }
+    },
+    {
+      "id": "AG-CONSENT",
+      "title": "Revisar los permisos y contratos comerciales",
+      "dependsOn": [
+        "AG-ROUTES"
+      ],
+      "acceptance": "Comprobar la identidad de AgendIA en planes, facturación, soporte, términos y privacidad. Conservar versiones y comprobantes anteriores. No atribuir nuevas aceptaciones a cuentas existentes.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "145 pruebas de autorizaciones, soporte y reservas representadas. Versiones independientes de AgendIA en navegador y API. Verificadas las tres huellas históricas sin crear aceptaciones ni alterar comprobantes. Sin WhatsApp de plataforma."
+      }
+    },
+    {
+      "id": "AG-BOT",
+      "title": "Conservar a Sarin Bot como mascota y asistente",
+      "dependsOn": [
+        "AG-ROUTES"
+      ],
+      "acceptance": "Verificar identidad visual, chat y cuotas con un proveedor simulado. La indisponibilidad del asistente conserva la reserva manual. Una solicitud repetida no consume cuota dos veces.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Sarin Bot mantiene la atribución visual y responde en la web con proveedor simulado, D1 propia y una cuota consumida tras reintentos. Con el motor sin configurar, se comprobó la reserva manual concurrente sin duplicados."
+      }
+    },
+    {
+      "id": "AG-SUPPORT",
+      "title": "Separar soporte y recordatorios",
+      "dependsOn": [
+        "AG-CONSENT"
+      ],
+      "acceptance": "Aislar buzón y permisos por negocio, permitir revocaciones y mantener un solo emisor de recordatorios. Probar el soporte web sin la línea de Sarin y conservar los contactos propios de cada negocio. No realizar envíos reales.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Bandeja web de administración y cliente, acceso aislado, permisos y revocación probados. Rutas de avisos y WhatsApp bloqueadas. Pruebas de recordatorios y contactos de cada negocio sin envíos reales ni cron adicional."
+      }
+    },
+    {
+      "id": "AG-PLAN",
+      "title": "Conciliar el trabajo pendiente de citas",
+      "dependsOn": [
+        "AG-ROUTES"
+      ],
+      "acceptance": "Documentar el origen, los contratos reutilizables y las diferencias de la API y la interfaz propias. Asignar las prioridades a AgendIA, distinguir las funciones exclusivas del asistente y comprobar el selector local sin importar estados históricos.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Conciliación autónoma de los requisitos de citas, con referencias históricas y prioridades propias. Selector local 10/10 en Node. El plan no importa progreso ni requiere el checkout de Sarin."
+      }
+    },
+    {
+      "id": "AG-RESTORE",
+      "title": "Ensayar la restauración de AgendIA con datos sintéticos",
+      "dependsOn": [
+        "AG-DB",
+        "AG-AUTH",
+        "AG-ROUTES"
+      ],
+      "acceptance": "Partir de D1, R2 e identidad de prueba vacíos. Crear negocio, miembros, cita, archivo y permisos sintéticos. Probar respaldo, interrupción y restauración aislada sin duplicar reservas ni recordatorios. No importar datos de otros proyectos.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Vitest agendia-restore pasó en dos instancias aisladas. Identidades, negocio y equipo de prueba, archivo dañado rechazado y rollback tras interrupción. Recuperación con una sola cita, un archivo y un recordatorio, sin usar datos remotos."
+      }
+    },
+    {
+      "id": "AG-QA",
+      "title": "Aceptar la integración local independiente",
+      "dependsOn": [
+        "AG-BOT",
+        "AG-CONSENT",
+        "AG-SUPPORT",
+        "AG-PLAN",
+        "AG-RESTORE"
+      ],
+      "acceptance": "Probar sin un checkout de otro proyecto el recorrido de cliente, propietario y administrador. Cubrir reserva, cambios, cancelación, espera, soporte, agenda y aislamiento. Registrar la suite, auditoría, tipos, compilaciones y las omisiones.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Ver validacion-local.md. Suite general 5167 aprobadas y 114 omitidas. Tras los ajustes, 52/52 de AgendIA con perfiles de cliente, propietario y administración, aislamiento, reprogramación, cancelación, espera y soporte. Pasaron tipos, builds, gateway 14/14, Workers 20/20 y pruebas sin red de las dos imágenes finales. Auditoría limpia. Firebase simulado, sin producción ni envíos reales."
+      }
+    },
+    {
+      "id": "AG-TERMS",
+      "title": "Guardar los plazos acordados al confirmar o reprogramar",
+      "dependsOn": [
+        "AG-PLAN",
+        "AG-API"
+      ],
+      "acceptance": "En agendia-api asociar a cada cita la versión de sus plazos en la misma transacción que la reserva, la cuota y el recordatorio. Cubrir reserva directa, asistida y oferta de espera. Probar cambios de política concurrentes, vencimiento durante la operación y reintentos sin efectos duplicados.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "En el árbol local independiente se revisó el trabajo en curso y se actualizó la expectativa exacta del acuerdo guardado. Se repitieron las pruebas de reservas y chat, 144/144 en 9 suites, incluidas las 4 agendia-terms de cliente, dueño, D1 y esperas. Incluye política concurrente, cuota, invalidación de aviso y reintento. TypeScript sin diagnósticos. Datos simulados, sin publicar ni enviar."
+      }
+    },
+    {
+      "id": "AG-DEADLINES",
+      "title": "Editar plazos y mostrar al cliente las condiciones de su cita",
+      "dependsOn": [
+        "AG-TERMS"
+      ],
+      "acceptance": "En agendia-web editar la política del negocio con control de versión. Mostrar al confirmar y reprogramar los límites aplicables. Exigir revisión si el plazo cambia antes de enviar. Preservar consultas, exportación y recuperación de una solicitud ya enviada. Probar con edición desactivada.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Editor de dueño con versión y comprobante recuperable, resumen para propuestas y cambios, reloj monotónico y consulta y exportaciones conservadas. TypeScript correcto, 410 pruebas aprobadas y 6 omitidas en la regresión ampliada. 25 pruebas de gateway y coordinador aprobadas. Sin activar edición ni publicar."
+      }
+    },
+    {
+      "id": "AG-CANCEL",
+      "title": "Generar constancias privadas de cancelación",
+      "dependsOn": [
+        "AG-DEADLINES"
+      ],
+      "acceptance": "Extender la cancelación actual con una revisión del propietario, motivo de lista cerrada y constancia privada. Mantener el contrato del cliente y sus plazos. Probar dos cancelaciones concurrentes, reprogramación, revocación y lectura desde otro negocio. Emitir un solo evento y anular el recordatorio sin enviar mensajes.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Cancelación con revisión de propietario, motivo cerrado, comprobante privado e idempotencia, sin alterar el cuerpo de cliente o bloqueo. 130/130 en 12 suites con D1 local, concurrencia, reprogramación, permisos, recordatorios y clasificación de respaldo. TypeScript y 26 pruebas de gateway y coordinador correctos. Sin mensajes ni publicación."
+      }
+    },
+    {
+      "id": "AG-CANCEL-UI",
+      "title": "Revisar y recuperar una cancelación en la agenda",
+      "dependsOn": [
+        "AG-CANCEL"
+      ],
+      "acceptance": "Pedir revisión al propietario sin preseleccionar motivo. Si se pierde la respuesta, consultar la constancia de esa operación antes de permitir otra. Probar recarga, cambio de cuenta y carreras con asistencia. No revelar motivo privado ni cambiar el manejo de bloqueos.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Se exige motivo sin selección previa y revisión de la cita. Recuperación autenticada tras una respuesta incierta o recarga en esta pestaña mediante los identificadores, sin guardar el motivo. 220/220 en 10 suites y TypeScript correcto. Incluye asistencia, cambio de cuenta y bloqueos. Sin publicación."
+      }
+    },
+    {
+      "id": "AG-ATTENDANCE",
+      "title": "Permitir retirar un resultado de asistencia erróneo",
+      "dependsOn": [
+        "AG-CANCEL-UI"
+      ],
+      "acceptance": "Ampliar los controles de asistencia existentes. Permitir al propietario retirar una ausencia o atención solo tras el fin reservado y con la revisión vigente. Verificar historial, cancelación posterior, concurrencia y recordatorios sin reenvíos.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "El dueño puede retirar un resultado tras el fin reservado con revisión vigente e historial comprobable. Sin reactivar avisos ni cupos pasados. TypeScript y 230/230 pruebas correctas en 13 suites, incluidas carreras D1, historial incompleto, retiro y cancelación posterior. Sin publicar."
+      }
+    },
+    {
+      "id": "AG-INBOX-DATA",
+      "title": "Aislar conversaciones consentidas entre cliente y negocio",
+      "dependsOn": [
+        "AG-ATTENDANCE",
+        "AG-BOT"
+      ],
+      "acceptance": "En agendia-api separar esta bandeja del soporte y del chat privado. Cifrar mensajes y limitar lecturas por negocio, titular y consentimiento vigente. Probar revocación, cambio de dueño, paginación, expiración y reintentos sin duplicar respuestas ni cuota.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Bandeja separada con cifrado autenticado, permisos y consentimiento en cada lectura y escritura. 33/33 en 9 suites, 21/21 de Cloudflare, 27/27 del gateway y coordinador. Se ajustó el inventario de rutas privadas para no pasar por Sarin. Pruebas locales D1 de concurrencia, expiración a 24 h, revocación, baja, nuevo dueño, paginación y acuse local sin cuota. TypeScript correcto. Requiere clave exclusiva AGENDIA_INBOX_KEY_BASE64 en el perfil independiente, sin configurar aquí. Limpieza por lotes probada localmente, sin cron ni publicación."
+      }
+    },
+    {
+      "id": "AG-INBOX",
+      "title": "Dar al propietario el control de la conversación web",
+      "dependsOn": [
+        "AG-INBOX-DATA"
+      ],
+      "acceptance": "Ofrecer entrada voluntaria sin copiar borradores ni historial. Probar toma y cierre por el dueño, respuesta tardía del asistente, recarga y baja. Conservar la reserva manual y el chat privado aunque se rechace la bandeja. Sin WhatsApp ni envíos externos.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Bandeja opcional con permiso expreso, toma y cierre del dueño, actualización, baja y recuperación sin mezclar el chat privado ni afectar la reserva. Se comprobaron roles, recarga, cola y conflictos. TypeScript correcto y 161 pruebas en 8 suites, sin omisiones. Solo datos sintéticos, sin WhatsApp ni modelos externos."
+      }
+    },
+    {
+      "id": "AG-MANUAL",
+      "title": "Crear en la agenda una cita sin ficha de cliente",
+      "dependsOn": [
+        "AG-INBOX",
+        "AG-TERMS"
+      ],
+      "acceptance": "Distinguir alta manual del propietario, reserva del cliente y bloqueo. Aplicar disponibilidad, plazos y cuota en una transacción sin inventar identidades o contactos. Rechazar servicios con requisitos incompatibles. Probar contención por el último cupo, reintentos y recuperación de la operación.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Citas de propietario con revisión de precio, servicio, horario y plazos, sin cliente inventado ni envío. Ocupación, cuota y comprobante recuperable se aplican en una sola transacción D1. 71/71 regresiones en 12 suites y 16/16 en dos suites tras añadir recuperación posterior a una cancelación. TypeScript y 27 pruebas de rutas y coordinador correctos. Local, sin publicar."
+      }
+    },
+    {
+      "id": "AG-MANUAL-UI",
+      "title": "Recuperar altas manuales en la agenda del propietario",
+      "dependsOn": [
+        "AG-MANUAL"
+      ],
+      "acceptance": "Guiar selección de servicio, recurso, fecha y hora. Recuperar el comprobante tras recarga antes de otra alta. Probar abandono, confirmación y cambio de negocio sin duplicar citas. Verificar el flujo acumulado de plazos, cancelación, asistencia y bandeja con datos sintéticos.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Flujo de cita presencial sin cliente con servicio, recurso, fecha, hora, precio y confirmación. El comprobante se conserva en esta pestaña hasta crear otra cita y se comprueba de nuevo tras recargar. 305/305 en 21 suites acumuladas y tras reforzar recuperación 77/77 en tres suites. TypeScript sin errores. Solo ejemplos locales."
+      }
+    },
+    {
+      "id": "AG-AGENDA",
+      "title": "Ampliar las vistas y los estados de la agenda",
+      "dependsOn": [
+        "AG-MANUAL-UI"
+      ],
+      "acceptance": "Partir del calendario existente. Concretar preferencias por usuario y negocio y las transiciones de confirmación y llegada. Probar filtros, teclado, navegación móvil, permisos y conflictos con reprogramación y asistencia.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Preferencias de día o semana y filtros por usuario y negocio, navegación con teclado y controles móviles. Confirmación y llegada privadas, con protección ante revisión obsoleta, cambio de horario, ausencia o reprogramación incompatible. TypeScript, 368 pruebas en 17 archivos y 27 de gateway y plan correctas. Validación local con datos sintéticos."
+      }
+    },
+    {
+      "id": "AG-CATALOG",
+      "title": "Definir el catálogo reservable sin alterar las citas guardadas",
+      "dependsOn": [
+        "AG-AGENDA"
+      ],
+      "acceptance": "Diseñar categorías, variantes, duración, precio, archivo y extras sobre el catálogo local. Probar que archivar una oferta impide nuevas reservas sin modificar el importe ni la duración de las ya confirmadas.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Catálogo local del dueño con categorías, variantes y extras como ofertas independientes, archivo y restauración por revisión. Al archivar se impiden reservas nuevas, sin alterar precio, duración ni margen histórico. Probadas revocación, carrera D1 y recuperación por petición. TypeScript, 176 pruebas en 17 archivos, 28 de plan y acceso, 21 de Worker y dos simulaciones locales."
+      }
+    },
+    {
+      "id": "AG-CAPACITY",
+      "title": "Resolver la capacidad de citas con varios servicios y recursos",
+      "dependsOn": [
+        "AG-CATALOG"
+      ],
+      "acceptance": "Precisar cómo se comparten recursos, bloques y capacidad en paquetes, grupos y series. Añadir casos de aceptación para solapes, edición de una ocurrencia y cambios de disponibilidad. Desglosar la construcción antes de habilitar estas modalidades.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Modelo aislado de capacidad por negocio y revisión con ventanas efectivas, recursos simultáneos, márgenes, bloques, aforo y excepción de una serie. Siete casos nuevos entre 74 pruebas correctas y 28 de plan y gateway. Ampliaciones-de-citas documenta el desglose pendiente para persistir y ofrecer estas modalidades. No habilitadas."
+      }
+    },
+    {
+      "id": "AG-WAIT",
+      "title": "Extender la lista de espera y la sincronización de agenda",
+      "dependsOn": [
+        "AG-CAPACITY"
+      ],
+      "acceptance": "Reutilizar ofertas y horarios actuales. Definir prioridades, permisos y sincronización de calendario con proveedor simulado. Verificar que dos aceptaciones concurrentes o una oferta vencida no ocupan dos veces la misma plaza.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Candidato elegible por orden de llegada con desempate estable y decisión final del dueño. Calendario explícito en memoria sin datos de cliente. D1 local garantiza una sola plaza y consumo ante aceptaciones simultáneas, respeta vencimiento y descarta eventos obsoletos. 100 pruebas en cuatro archivos y 28 de plan y gateway correctas. Sin conexión externa ni sincronización automática."
+      }
+    },
+    {
+      "id": "AG-TEAM",
+      "title": "Definir turnos y permisos de reserva por sede",
+      "dependsOn": [
+        "AG-WAIT"
+      ],
+      "acceptance": "Conciliar roles de equipo y dueño con administración de plataforma, sedes, ausencias y archivo. Probar que la revocación retira el acceso a la agenda y que no se ofrecen horarios fuera de turno.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Permisos por rol, aislamiento por negocio y condiciones futuras para varias sedes documentados. Se verificó el rechazo tras revocar una asignación, el turno completo con margen, ausencia parcial y recurso inactivo. 101 pruebas correctas en 8 archivos con D1 local y 28 de plan y gateway. Multisede dentro de un negocio queda en diseño."
+      }
+    },
+    {
+      "id": "AG-CLIENTS",
+      "title": "Ampliar la ficha de cliente vinculada a sus citas",
+      "dependsOn": [
+        "AG-TEAM"
+      ],
+      "acceptance": "Especificar directorio, permisos, duplicados, formularios, archivos y derechos sobre los datos. Partir de la ficha y los controles actuales. Probar acceso cruzado denegado y conservación del historial con ejemplos sintéticos. No importar clientes reales.",
+      "status": "done",
+      "evidence": {
+        "sha": "60e5d8a9ae9442b788718b9213824090bf0064c4",
+        "dirty": true,
+        "result": "Especificación de directorio, acceso, duplicados, formularios, adjuntos y derechos en ampliaciones-de-citas.md. Identidades homónimas, separación de negocios, revocación, relevo del titular y conservación del historial verificados con datos sintéticos. Sin importación ni directorio nuevo activado. Regresión final local de citas y separación con 5.430 pruebas correctas, 114 omitidas, tipos, compilaciones, contenedores y auditoría correctos. Detalles y límites en validacion-local.md."
+      }
+    },
+    {
+      "id": "AG-CLOUD",
+      "title": "Completar el aprovisionamiento aislado de AgendIA",
+      "dependsOn": [],
+      "acceptance": "Con autorización específica comprobar D1 agendia-data, R2 agendia-files y un proyecto Firebase propio, vacíos de datos comerciales. Verificar el emisor, permisos y destinos de prueba para agendia-api y agendia-web. No reutilizar cuentas, copiar datos ni cambiar el tráfico de producción.",
+      "status": "in_progress",
+      "context": "D1 y R2 propios creados. Firebase pendiente por cuota de proyectos. Retomar cuando haya capacidad o un proyecto propio vacío y autorizado. El desarrollo local puede continuar."
+    },
+    {
+      "id": "AG-MIGRATE",
+      "title": "Evaluar una importación opcional futura",
+      "dependsOn": [
+        "AG-CLOUD"
+      ],
+      "acceptance": "Solo ante una nueva solicitud y aprobación del alcance, documentar la fuente y la autorización de los datos. Ensayar por separado la conciliación, el respaldo y la reversión antes de decidir si procede una importación.",
+      "status": "deferred",
+      "resume": "La decisión vigente es iniciar D1, R2 y Firebase vacíos, sin importar cuentas, datos ni conversaciones. No forma parte del lanzamiento."
+    },
+    {
+      "id": "AG-LIVE",
+      "title": "Verificar una publicación autorizada de AgendIA",
+      "dependsOn": [
+        "AG-QA",
+        "AG-CLOUD"
+      ],
+      "acceptance": "Solo con autorización de producción y un plan de reversión, verificar SHA, CI, destinos de AgendIA, salud y permisos. Comprobar el inicio sin datos heredados, sin apuntar a servicios de Sarin y sin doble escritura ni envíos reales.",
+      "status": "pending"
+    },
+    {
+      "id": "AG-WA",
+      "title": "Conectar una línea propia de WhatsApp",
+      "dependsOn": [
+        "AG-LIVE"
+      ],
+      "acceptance": "Con número y autorización propios, verificar destinatarios, consentimiento, recepción, rechazo, baja y entrega de prueba. No reutilizar el número de Sarin ni iniciar envíos reales sin aprobación.",
+      "status": "deferred",
+      "resume": "El propietario conseguirá una línea propia más adelante. No bloquea el resto del plan."
+    }
+  ]
+}

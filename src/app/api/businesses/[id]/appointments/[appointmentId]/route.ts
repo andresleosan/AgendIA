@@ -10,6 +10,6 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const actor = await requireUser(request);
     if (new URL(request.url).search) throw new HttpError(400, 'Consulta de cita inválida.');
     const params = await context.params;
-    return NextResponse.json({ appointment: await readClientAppointment(actor, documentIdSchema.parse(params.id), documentIdSchema.parse(params.appointmentId)) }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ appointment: await readClientAppointment(actor, documentIdSchema.parse(params.id), documentIdSchema.parse(params.appointmentId)), serverNow: Date.now() }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return apiError(error); }
 }

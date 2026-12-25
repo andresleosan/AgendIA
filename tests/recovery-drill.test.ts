@@ -17,8 +17,19 @@ afterAll(async () => {
 it('full_synthetic_restore_preserves_journal_and_authority', () => {
   expect(report).toMatchObject({ ok: true, synthetic: true, localOnly: true, remoteMutations: false, recovery: 'partial_closed', admission: false });
   expect(report.restore).toMatchObject({ revision: 7, integrity: 'ok', r2: { objects: 1, verified: true } });
-  expect(report.migrations).toHaveLength(13);
-  expect(report.indexes).toEqual(expect.arrayContaining(['app_response_quota_pending', 'app_response_quota_discovery', 'app_client_page_ascending', 'app_client_page_status_ascending', 'app_client_page_status_descending']));
+  expect(report.migrations).toHaveLength(14);
+  expect(report.indexes).toEqual(expect.arrayContaining([
+    'app_response_quota_pending',
+    'app_response_quota_discovery',
+    'app_client_page_ascending',
+    'app_client_page_status_ascending',
+    'app_client_page_status_descending',
+    'app_external_reminder_jobs_attempt',
+    'app_external_reminder_jobs_lease',
+    'app_external_reminder_jobs_check',
+    'app_external_reminder_jobs_payload_purge',
+    'app_external_reminder_jobs_purge',
+  ]));
   expect(report.restore.tables.app_commits.count).toBe(1);
   expect(report.measurements.oldestComponentAgeMs).toBeGreaterThanOrEqual(0);
   expect(report.measurements.ciphertextBytes).toBeGreaterThan(0);

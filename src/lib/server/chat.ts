@@ -47,6 +47,9 @@ async function recoverLegacyMutation(user: ChatActor, body: z.infer<typeof chatS
   if (body.mode === 'sarin_onboarding') return null;
   const recovered = await recoverBookingProposal(user, business.id, body.requestId);
   if (confirmedOnly && recovered && !recovered.appointment) return null;
+  if (recovered && !recovered.appointment && recovered.proposal.expiresAt <= Date.now()) {
+    return { reply: 'Esta propuesta venció. Consulta los horarios para solicitar otra.', proposal: recovered.proposal };
+  }
   if (recovered) return recovered.appointment ? { reply: `Cita: ${appointmentStatusLabel(recovered.appointment.status)}. Consulta los datos en Mis citas.`, toolResults: [{ name: 'cita_confirmada', result: { appointment: recovered.appointment } }] } : { reply: 'Revisa esta propuesta. La reserva requiere pulsar Confirmar cita.', proposal: recovered.proposal };
   const name = body.mode === 'sarin_owner_copilot' ? 'bloquear_horario' : 'crear_cita';
   const id = stableDocumentId(user.uid, stableDocumentId(body.requestId, name), name === 'crear_cita' ? 'appointment' : 'block');
@@ -115,15 +118,19 @@ export async function runSarinChat({ user, body: suppliedBody, signal, channel =
     await assertConsent(user.uid, 'account', undefined, db, tx);
     if (body.mode === 'sarin_client') await assertConsent(user.uid, 'business_client', current, db, tx);
   };
-  const recoverHealth = async (error: unknown) => {
-    if (!(error instanceof HttpError) || error.code !== 'STRUCTURED_BOOKING_REQUIRED' || channel !== 'web') return null;
+  const recoverAdmission = async (error: unknown) => {
+    if (!(error instanceof HttpError) || channel !== 'web') return null;
+    if (error.code !== 'STRUCTURED_BOOKING_REQUIRED' && !error.code?.startsWith('BOOKING_')) return null;
     const saved = cachedResponse(db, cacheKey);
     if (saved && saved.fingerprint !== fingerprint) throw new HttpError(409, 'Este identificador ya se utilizó para otro mensaje.', 'AI_REQUEST_CONFLICT');
-    return recoverLegacyMutation(user, body, business!, true);
+    const recovered = await recoverLegacyMutation(user, body, business!, true);
+    if (!recovered) return null;
+    rememberResponse(db, cacheKey, { fingerprint, response: structuredClone(recovered), reservation: { reservationId: '', scopeId: '', periodId: '', attemptId: '' }, expiresAt: Date.now() + 15 * 60 * 1000 });
+    return recovered;
   };
   try { await assertNewProcessing(); }
   catch (error) {
-    const confirmed = await recoverHealth(error); if (confirmed) return confirmed;
+    const confirmed = await recoverAdmission(error); if (confirmed) return confirmed;
     if (!(error instanceof HttpError) || error.code !== 'CONSENT_REQUIRED' || channel !== 'web') throw error;
     const saved = cachedResponse(db, cacheKey);
     if (saved && saved.fingerprint !== fingerprint) throw new HttpError(409, 'Este identificador ya se utilizó para otro mensaje.', 'AI_REQUEST_CONFLICT');
@@ -137,7 +144,7 @@ export async function runSarinChat({ user, body: suppliedBody, signal, channel =
   await enforceInferenceAdmission({ businessId: business.id, actorUid: user.uid, mode: body.mode, requestId: body.requestId, fingerprint, channel }, db);
   return runUserInference(user.uid, () => runInSarinQueue(async () => {
     business = await getBusiness(business!.id); await assertAccess(false);
-    try { await assertNewProcessing(); } catch (error) { const confirmed = await recoverHealth(error); if (confirmed) return confirmed; throw error; }
+    try { await assertNewProcessing(); } catch (error) { const confirmed = await recoverAdmission(error); if (confirmed) return confirmed; throw error; }
     await assertAccess();
     const cached = cachedResponse(db, cacheKey);
     if (cached) {
@@ -172,13 +179,13 @@ export async function runSarinChat({ user, body: suppliedBody, signal, channel =
           if (body.mode === 'sarin_client' && selection.serviceId && selection.resourceId && selection.dateKey && selection.startTimeStr && channel === 'web') data.proposal = await createBookingProposal(user, business.id, { serviceId: selection.serviceId, resourceId: selection.resourceId, dateKey: selection.dateKey, startTimeStr: selection.startTimeStr }, body.requestId, db, undefined, undefined, quotaEffectHooks(identityFor(quota.reservation), db));
           break;
         case 'availability':
-          if (selection.dateKey && selection.serviceId) data.availability = await readAvailability(business, selection.dateKey, selection.serviceId, selection.resourceId);
+          if (selection.dateKey && selection.serviceId) data.availability = await readAvailability(business, selection.dateKey, selection.serviceId, selection.resourceId, db);
           break;
         case 'own_appointments': {
           const page = await readClientAppointmentsPage(user, business.id, { version: 1, view: 'upcoming' }, db);
           data.appointments = page.rows; data.moreAppointments = page.nextCursor !== null; break;
         }
-        case 'owner_agenda': if (selection.dateKey) data.appointments = await readAppointments(business.id, selection.dateKey, user); break;
+        case 'owner_agenda': if (selection.dateKey) data.appointments = await readAppointments(business.id, selection.dateKey, user, db); break;
         case 'owner_usage': data.remainingResponses = (await getResponseQuota(business.id)).currentPeriod?.remainingResponses; break;
         case 'configure_business': data.hasDraft = Boolean(interpreted.configurationDraft); break;
       }

@@ -12,7 +12,7 @@ export default function TermsPage() {
     </header>
     <main id="contenido" className="mx-auto max-w-3xl px-5 py-8 sm:px-8 sm:py-12">
       <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Términos y condiciones de uso</h1>
-      <p className="mt-3 text-sm text-sarin-muted">Versión {LEGAL_VERSION} · 16 de octubre de 2026</p>
+      <p className="mt-3 text-sm text-sarin-muted">Versión {LEGAL_VERSION}</p>
       <div className="mt-8 space-y-8 rounded-2xl border border-sarin-line bg-sarin-paper p-5 text-sm leading-7 sm:p-8">{termsSections.map(section => <section key={section.title}><h2 className="text-lg font-semibold">{section.title}</h2>{section.paragraphs.map(text => <p key={text} className="mt-3">{text}</p>)}</section>)}</div>
       <p className="mt-6 text-sm"><a href="mailto:alsdevstudio@alsdevstudio.com" className="inline-flex min-h-11 items-center text-sarin-blue underline">alsdevstudio@alsdevstudio.com</a></p>
     </main>

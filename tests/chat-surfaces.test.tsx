@@ -3,6 +3,7 @@ vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams()
 vi.mock('@/hooks/use-resource-schedules', () => ({ useResourceSchedules: vi.fn(() => ({ view: null, phase: 'loading' })) }));
 import { act, createElement, Suspense, useEffect, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { confirmOwnerCancel, mockCancelSession } from './owner-cancel-fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigurationAssistant } from "@/components/configuration-assistant";
 import { createOwnerConfigurationDraft } from "@/lib/owner-configuration";
@@ -25,7 +26,7 @@ const state = vi.hoisted(() => ({
   chat: { messages: [], isWaitingBatch: false, isGenerating: false, confirming: false, confirmationUncertain: false, error: null as string | null, quotaExhausted: false, requestAlreadyCompleted: false },
 }));
 vi.mock("@/hooks/useDebouncedChat", () => ({ useDebouncedChat: () => { state.chatMount(); return { ...state.chat, proposal: state.proposal, confirmProposal: state.confirmProposal, sendMessage: state.send, retry: state.retry }; } }));
-vi.mock('@/hooks/useBookingDataPolicy', () => ({ useBookingDataPolicy: () => ({ ready: state.policyReady, loading: !state.policyReady, error: !state.policyReady && state.policyKnown ? 'Error temporal' : null, refresh: vi.fn(), capability: state.policyKnown ? { configured: true, revision: 1, dataMode: state.dataMode, representedMinorsEnabled: state.minors } : null }) }));
+vi.mock('@/hooks/useBookingDataPolicy', () => ({ useBookingDataPolicy: () => ({ ready: state.policyReady, loading: !state.policyReady, error: !state.policyReady && state.policyKnown ? 'Error temporal' : null, refresh: vi.fn(), capability: state.policyKnown ? { configured: true, admission: 'active', revision: 1, dataMode: state.dataMode, representedMinorsEnabled: state.minors } : null }) }));
 vi.mock('@/components/structured-booking', () => ({ StructuredBooking: (props: { enabled: boolean; initialSubjectKind?: string; onLockedChange: (locked: boolean) => void }) => { state.structuredProps = props; useEffect(() => { state.structuredMount(); return () => { state.structuredUnmount(); }; }, []); return createElement('div', { 'data-enabled': props.enabled, 'data-kind': props.initialSubjectKind }, 'Reserva sin IA'); } }));
 vi.mock('@/components/consent-panel', () => ({ useAccountConsent: () => ({ active: state.accountConsent }), ConsentPanel: () => null }));
 vi.mock('@/hooks/useConsent', () => ({ useConsent: () => ({ active: state.businessConsent }) }));
@@ -51,7 +52,27 @@ describe("chat pause surfaces", () => {
   });
   afterEach(async () => { await act(async () => renderer?.unmount()); vi.unstubAllGlobals(); });
   const modeButton = (label: string) => renderer.root.findAllByType('button').find(button => text(button) === label);
-  async function chooseChat() { const button = modeButton('Hablar con SarinBot'); expect(button).toBeDefined(); await act(async () => button!.props.onClick()); }
+  async function chooseChat() { const button = modeButton('Hablar con Sarin Bot'); expect(button).toBeDefined(); await act(async () => button!.props.onClick()); }
+  it('declining the web inbox preserves manual booking and private chat without sending or copying anything', async () => {
+    state.minors = false;
+    const prior = vi.mocked(apiFetch).getMockImplementation()!;
+    vi.mocked(apiFetch).mockImplementation(async (path, init, uid) => path.includes('/inbox')
+      ? { threads: [], thread: null, messages: [], nextBefore: null, nextCursor: null } : prior(path, init, uid));
+    await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: 'fixture' }) }))); });
+    const inbox = renderer.root.findAllByType('button').find(node => text(node).includes('Mensajes con el negocio'))!;
+    expect(text(renderer.root)).toContain('Reserva sin IA');
+    const reads = () => vi.mocked(apiFetch).mock.calls.filter(([path]) => path.includes('/inbox'));
+    expect(reads()).toHaveLength(0);
+    await act(async () => inbox.props.onClick());
+    await act(async () => modeButton('Ahora no')!.props.onClick());
+    expect(text(renderer.root)).toContain('Reserva sin IA');
+    expect(state.structuredUnmount).not.toHaveBeenCalled();
+    await chooseChat();
+    expect(renderer.root.findByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toBeDefined();
+    expect(reads()).toHaveLength(1);
+    expect(reads()[0][1]?.method).toBeUndefined();
+    expect(state.send).not.toHaveBeenCalled();
+  });
   it('explains started-response consumption next to the client chat input', async () => {
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: 'fixture' }) }))); });
     await chooseChat();
@@ -75,17 +96,17 @@ describe("chat pause surfaces", () => {
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: 'fixture' }) }))); });
     expect(renderer.root.findAllByProps({ 'data-kind': 'self', 'data-enabled': true })).toHaveLength(1);
     expect(modeButton('Reservar con calendario')?.props['aria-pressed']).toBe(true);
-    expect(modeButton('Hablar con SarinBot')?.props['aria-pressed']).toBe(false);
+    expect(modeButton('Hablar con Sarin Bot')?.props['aria-pressed']).toBe(false);
     expect(state.chatMount).not.toHaveBeenCalled(); expect(state.engineMount).not.toHaveBeenCalled();
     expect(text(renderer.root)).toContain('Cita conservada');
   });
   it('offers chat explicitly and allows returning to the self calendar', async () => {
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: 'fixture' }) }))); });
     await chooseChat(); expect(state.chatMount).toHaveBeenCalled();
-    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para SarinBot' })).toHaveLength(1);
+    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toHaveLength(1);
     await act(async () => modeButton('Reservar con calendario')!.props.onClick());
     expect(renderer.root.findAllByProps({ 'data-kind': 'self' })).toHaveLength(1);
-    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para SarinBot' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toHaveLength(0);
   });
   it.each(['isWaitingBatch', 'isGenerating', 'confirming', 'confirmationUncertain'] as const)('locks route and subject changes while chat %s', async flag => {
     const params = Promise.resolve({ slug: 'fixture' }); const view = () => createElement(Suspense, { fallback: null }, createElement(ClientPage, { params }));
@@ -93,14 +114,14 @@ describe("chat pause surfaces", () => {
     state.chat[flag] = true; await act(async () => renderer.update(view()));
     expect(modeButton('Reservar con calendario')?.props.disabled).toBe(true);
     expect(modeButton('Para un menor a quien represento')?.props.disabled).toBe(true);
-    if (flag === 'confirmationUncertain') expect(renderer.root.findByProps({ 'aria-label': 'Mensaje para SarinBot' }).props.disabled).toBe(true);
+    if (flag === 'confirmationUncertain') expect(renderer.root.findByProps({ 'aria-label': 'Mensaje para Sarin Bot' }).props.disabled).toBe(true);
   });
   it('preserves the calendar controller and locks route changes while confirmation needs recovery', async () => {
     const params = Promise.resolve({ slug: 'fixture' }); const view = () => createElement(Suspense, { fallback: null }, createElement(ClientPage, { params }));
     await act(async () => { renderer = create(view()); });
     expect(state.structuredProps?.initialSubjectKind).toBe('self');
     await act(async () => state.structuredProps!.onLockedChange(true));
-    expect(modeButton('Hablar con SarinBot')?.props.disabled).toBe(true);
+    expect(modeButton('Hablar con Sarin Bot')?.props.disabled).toBe(true);
     state.businessConsent = false; await act(async () => renderer.update(view()));
     expect(state.structuredUnmount).not.toHaveBeenCalled();
     expect(renderer.root.findAllByProps({ 'data-kind': 'self', 'data-enabled': false })).toHaveLength(1);
@@ -109,7 +130,7 @@ describe("chat pause surfaces", () => {
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: 'fixture' }) }))); });
     await act(async () => modeButton('Para un menor a quien represento')!.props.onClick());
     expect(renderer.root.findAllByProps({ 'data-kind': 'represented_minor' })).toHaveLength(1);
-    expect(modeButton('Hablar con SarinBot')).toBeUndefined();
+    expect(modeButton('Hablar con Sarin Bot')).toBeUndefined();
     await act(async () => modeButton('Para mí')!.props.onClick());
     expect(renderer.root.findAllByProps({ 'data-kind': 'self' })).toHaveLength(1);
   });
@@ -117,16 +138,16 @@ describe("chat pause surfaces", () => {
     state.businessConsent = false;
     const params = Promise.resolve({ slug: 'fixture' }); const view = () => createElement(Suspense, { fallback: null }, createElement(ClientPage, { params }));
     await act(async () => { renderer = create(view()); });
-    expect(modeButton('Hablar con SarinBot')?.props.disabled).toBe(true);
+    expect(modeButton('Hablar con Sarin Bot')?.props.disabled).toBe(true);
     expect(state.structuredMount).not.toHaveBeenCalled(); expect(state.chatMount).not.toHaveBeenCalled();
     state.dataMode = 'health'; await act(async () => renderer.update(view()));
-    expect(modeButton('Hablar con SarinBot')).toBeUndefined(); expect(state.chatMount).not.toHaveBeenCalled();
+    expect(modeButton('Hablar con Sarin Bot')).toBeUndefined(); expect(state.chatMount).not.toHaveBeenCalled();
   });
   it('keeps appointments and cancellation visible while new chat and booking contact require consent', async () => {
     state.businessConsent = false;
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: 'fixture' }) }))); });
-    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para SarinBot' })).toHaveLength(0);
-    expect(modeButton('Hablar con SarinBot')?.props.disabled).toBe(true);
+    expect(renderer.root.findAllByProps({ 'aria-label': 'Mensaje para Sarin Bot' })).toHaveLength(0);
+    expect(modeButton('Hablar con Sarin Bot')?.props.disabled).toBe(true);
     expect(text(renderer.root)).toContain('Cita conservada');
     state.businessConsent = true;
   });
@@ -163,7 +184,7 @@ describe("chat pause surfaces", () => {
     if (change === 'health') state.dataMode = 'health';
     await act(async () => renderer.update(render()));
     expect(renderer.root.findAllByProps({ 'aria-label': 'Asistente de reservas' })).toHaveLength(1);
-    expect(renderer.root.findByProps({ 'aria-label': 'Mensaje para SarinBot' }).props.disabled).toBe(true);
+    expect(renderer.root.findByProps({ 'aria-label': 'Mensaje para Sarin Bot' }).props.disabled).toBe(true);
     expect(renderer.root.findByProps({ 'aria-label': 'Teléfono para la cita' }).props.disabled).toBe(true);
     const recovery = renderer.root.findAllByType('button').find(node => text(node) === 'Recuperar confirmación')!;
     expect(recovery.props.disabled).toBe(false);
@@ -188,7 +209,7 @@ describe("chat pause surfaces", () => {
       uid: state.user.uid, business, enabled: true, busy: false,
       draft: createOwnerConfigurationDraft(business), onDraft: vi.fn(),
     })); });
-    const input = renderer.root.findAllByType("input").find((node) => node.props["aria-label"] === "Mensaje para SarinBot")!;
+    const input = renderer.root.findAllByType("input").find((node) => node.props["aria-label"] === "Mensaje para Sarin Bot")!;
     await act(async () => input.props.onChange({ target: { value: "Nueva consulta" } }));
     const send = renderer.root.findAllByType("button").find((node) => node.props["aria-label"] === "Enviar mensaje")!;
     expect(send.props.disabled).toBe(false);
@@ -203,7 +224,7 @@ describe("chat pause surfaces", () => {
     const params = Promise.resolve({ slug: "fixture" });
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params }))); });
     await chooseChat();
-    const input = renderer.root.findAllByType("input").find((node) => node.props["aria-label"] === "Mensaje para SarinBot")!;
+    const input = renderer.root.findAllByType("input").find((node) => node.props["aria-label"] === "Mensaje para Sarin Bot")!;
     expect(input.props.disabled).toBe(true);
     expect(text(renderer.root)).toContain("Cita conservada");
     expect(renderer.root.findAllByType("a").some(node => node.props.href === "#mis-citas" && text(node) === "Mis citas")).toBe(true);
@@ -223,15 +244,18 @@ describe("chat pause surfaces", () => {
     expect(text(renderer.root)).toContain("Elige un plan para continuar");
     const cancel = renderer.root.findAllByType("button").find(node => text(node).includes("Cancelar cita"))!;
     expect(cancel.props.disabled).toBe(false);
+    mockCancelSession();
     await act(async () => cancel.props.onClick());
-    expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/api/businesses/fixture-business/appointments", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ appointmentId: 'appointment' }) }), state.user.uid, expect.any(Function), expect.any(Function));
+    await confirmOwnerCancel(renderer);
+    expect(JSON.parse(String(vi.mocked(apiFetch).mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1]?.body))).toMatchObject({ appointmentId: 'appointment', reason: 'booking_error', reviewed: true });
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/api/businesses/fixture-business/appointments", expect.objectContaining({ method: "PATCH", body: expect.any(String) }), state.user.uid, expect.any(Function), expect.any(Function));
   });
 
   it("pauses new public messages after ten introductory appointments while preserving the confirmed appointment", async () => {
     state.publicSubscription = { status: "trial", trialEndsAt: 0, currentPeriodEndsAt: 0, paidTrial: { paymentId: "intro", activatedAt: 1800000000000, appointmentLimit: 10, appointmentsUsed: 10 } };
     await act(async () => { renderer = create(createElement(Suspense, { fallback: null }, createElement(ClientPage, { params: Promise.resolve({ slug: "fixture" }) }))); });
     await chooseChat();
-    expect(renderer.root.findByProps({ "aria-label": "Mensaje para SarinBot" }).props.disabled).toBe(true);
+    expect(renderer.root.findByProps({ "aria-label": "Mensaje para Sarin Bot" }).props.disabled).toBe(true);
     expect(text(renderer.root)).toContain("Cita conservada");
     expect(text(renderer.root)).not.toContain("Elige un plan");
     expect(state.send).not.toHaveBeenCalled();
@@ -244,7 +268,7 @@ describe("chat pause surfaces", () => {
     await chooseChat();
     const retry = renderer.root.findAllByType("button").find(node => text(node) === "Reintentar mensaje")!;
     expect(retry.props.disabled).toBe(false);
-    expect(renderer.root.findByProps({ "aria-label": "Mensaje para SarinBot" }).props.disabled).toBe(true);
+    expect(renderer.root.findByProps({ "aria-label": "Mensaje para Sarin Bot" }).props.disabled).toBe(true);
     expect(renderer.root.findByProps({ "aria-label": "Enviar mensaje" }).props.disabled).toBe(true);
     await act(async () => retry.props.onClick());
     expect(state.retry).toHaveBeenCalledTimes(1);
@@ -269,7 +293,9 @@ describe("chat pause surfaces", () => {
     vi.mocked(apiFetch).mockImplementation((path, init) => init?.method ? new Promise((_resolve, fail) => { reject = fail; }) : read(path, init));
     await act(async () => { renderer = create(createElement(DashboardPage)); });
     const cancel = renderer.root.findAllByType("button").find(node => text(node).includes("Cancelar cita"))!;
+    mockCancelSession();
     await act(async () => cancel.props.onClick());
+    await confirmOwnerCancel(renderer);
     state.business = { ...state.business!, id: "new-business" };
     await act(async () => renderer.update(createElement(DashboardPage)));
     await act(async () => reject(new Error("Private previous mutation error")));

@@ -24,3 +24,14 @@ it('returns bounded metadata and private own-ID lookup, masking foreign and miss
 it('requires old tabs to refresh rather than silently returning the first page as a full array',async()=>{
  const r=await legacy(new Request('https://sarin.test/appointments?view=mine'),context);expect(r.status).toBe(409);expect(await r.json()).toMatchObject({code:'CLIENT_APPOINTMENTS_UPGRADE_REQUIRED'});expect(r.headers.get('cache-control')).toBe('no-store');
 });
+
+it('anchors a successful private lookup to the server time', async () => {
+  const params = Promise.resolve({ id: paginationBusiness, appointmentId: 'demo-own' });
+  const before = Date.now();
+  const result = await lookup(new Request('https://demo.invalid/one'), { params });
+  const data = await result.json();
+  expect(data.appointment.id).toBe('demo-own');
+  expect(data.serverNow).toBeGreaterThanOrEqual(before);
+  expect(data.serverNow).toBeLessThanOrEqual(Date.now());
+  expect(result.headers.get('cache-control')).toBe('no-store');
+});

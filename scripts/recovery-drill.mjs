@@ -69,8 +69,12 @@ async function compileProbe(directory) {
 }
 
 function pnpmCli() {
-  const candidates = [process.env.npm_execpath, join(dirname(process.execPath), 'node_modules/corepack/dist/pnpm.js'),
-    ...(process.env.PATH ?? process.env.Path ?? '').split(delimiter).flatMap(p => [join(p, 'pnpm'), join(p, 'pnpm.cjs')])];
+  // The Windows @pnpm/exe launcher reports a native executable, not a Node entry point.
+  const launcher = process.env.npm_execpath;
+  const entryPoint = launcher && /[\\/]pnpm\.exe$/i.test(launcher)
+    ? join(dirname(launcher), 'dist', 'pnpm.mjs') : launcher;
+  const candidates = [entryPoint, join(dirname(process.execPath), 'node_modules/corepack/dist/pnpm.js'),
+    ...(process.env.PATH ?? process.env.Path ?? '').split(delimiter).flatMap(p => [join(p, 'pnpm'), join(p, 'pnpm.cjs'), join(p, 'pnpm.mjs')])];
   for (const candidate of candidates.filter(Boolean)) {
     if (!existsSync(candidate)) continue;
     const file = realpathSync(candidate);

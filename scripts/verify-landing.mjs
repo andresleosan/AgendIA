@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sarinWhatsAppUrl } from '../src/lib/sarin-contact.ts';
 
 const output = fileURLToPath(new URL('../landing/out/', import.meta.url));
 const html = await readFile(join(output, 'index.html'), 'utf8');
@@ -23,19 +22,21 @@ for (const link of anchors) {
     assert.ok(ids.has(link.slice(1)), `Navigation has no target: ${link}`);
     continue;
   }
-  if (link === '/') continue;
+  if (link === '/' || link === 'mailto:alsdevstudio@alsdevstudio.com') continue;
   assert.ok(!link.startsWith('/'), 'The static homepage must not point at an unserved relative application route.');
   const url = new URL(link);
   assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash, 'Public destinations require clean HTTPS URLs.');
   if (url.origin === appOrigin) {
     const entry = /^\/dashboard(?:\/onboarding)?$/.test(url.pathname);
-    assert.ok(entry || ['/ayuda', '/privacidad'].includes(url.pathname), 'Only approved application entry and information routes may be linked.');
+    assert.ok(entry || ['/ayuda', '/privacidad', '/soporte'].includes(url.pathname), 'Only approved application entry and information routes may be linked.');
     if (entry) applicationLinks.push(url.pathname);
   } else {
-    assert.ok(url.href === 'https://www.alsdevstudio.com/' || url.href === sarinWhatsAppUrl, 'An unapproved external destination was exported.');
+    assert.ok(url.href === 'https://www.alsdevstudio.com/', 'An unapproved external destination was exported.');
   }
 }
+assert.ok(visibleText.includes('mascota de AgendIA'), 'The mascot must identify AgendIA.');
 if (applicationLinks.length) {
+  assert.ok(anchors.includes(appOrigin + '/soporte'), 'Public support must point to AgendIA.');
   assert.ok(applicationLinks.includes('/dashboard') && applicationLinks.includes('/dashboard/onboarding'), 'Enabled access requires both application entry actions.');
 } else {
   assert.ok(anchors.includes('#planes') && anchors.includes('#empezar'), 'Coordinated access requires useful local actions.');

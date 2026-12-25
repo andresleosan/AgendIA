@@ -436,7 +436,7 @@ describe('ClientExternalReminderPreference & Mis citas isolation', () => {
     expect(text(tree!.root)).toContain('Recordatorios por correo');
 
     // Switch to chat with confirmationUncertain=true, then flip policy to health.
-    const chatBtn = tree!.root.findAllByType('button').find(b => text(b) === 'Hablar con SarinBot')!;
+    const chatBtn = tree!.root.findAllByType('button').find(b => text(b) === 'Hablar con Sarin Bot')!;
     await act(async () => {
       chatBtn.props.onClick();
     });

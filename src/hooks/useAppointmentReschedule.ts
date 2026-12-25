@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from 'react';
+import { bookingNow, type BookingClock } from '@/lib/client/booking-clock';
+import { clientAppointmentDeadlineAt } from '@/lib/booking-time-rules';
 import { apiFetch, ApiError, errorMessage } from '@/lib/client/api';
 import { appointmentRescheduleViewSchema, rescheduleResultSchema, type RescheduleResult } from '@/lib/appointment-reschedule';
 import type { BookingSubjectCase } from '@/lib/booking-subject';
@@ -15,13 +17,22 @@ function validSlots(value: unknown): value is AvailabilitySlots {
 }
 const timestamp = (date: string, time: string) => Date.parse(`${date}T${time}:00-05:00`);
 
-export function useAppointmentReschedule(uid: string | undefined, business: { id: string }, source: Appointment, requestId: string, subjectCase: BookingSubjectCase | undefined, enabled: boolean, contextKey: string, initialResourceId = source.resourceId) {
+export function rescheduleSourceOpen(source: Appointment, clock?: BookingClock | null) {
+  // Legacy screens have neither a clock field nor a stored terms snapshot.
+  if (clock === undefined && !Object.hasOwn(source, 'bookingTimeTerms')) return source.startAt > Date.now();
+  const now = bookingNow(clock ?? null);
+  try { return now !== null && now < clientAppointmentDeadlineAt(source, 'reschedule'); }
+  catch { return false; }
+}
+
+export function useAppointmentReschedule(uid: string | undefined, business: { id: string }, source: Appointment, requestId: string, subjectCase: BookingSubjectCase | undefined, enabled: boolean, contextKey: string, initialResourceId = source.resourceId, clock?: BookingClock | null) {
   const key = JSON.stringify([uid, business.id, source, requestId, subjectCase]), identity = useRef({ key });
   if (identity.current.key !== key) identity.current = { key };
   const current = identity.current, mounted = useRef<object | null>(null);
   const context = useRef({ identity: current, key: contextKey });
   if (context.current.identity !== current) context.current = { identity: current, key: contextKey };
   const contextCurrent = context.current.key === contextKey;
+  const currentClock = useRef(clock); currentClock.current = clock;
   const permission = useRef(false); permission.current = enabled && contextCurrent;
   const initial = () => ({ identity: current, selection: { dateKey: '', startTimeStr: '', resourceId: initialResourceId }, availability: [] as AvailabilitySlots, availabilityStatus: 'idle' as AvailabilityStatus, proposal: null as BookingProposalView | null, result: null as RescheduleResult | null, busy: false, frozen: false, uncertain: false, error: null as string | null });
   const [stored, setStored] = useState(initial), state = stored.identity === current ? stored : initial();
@@ -46,7 +57,7 @@ export function useAppointmentReschedule(uid: string | undefined, business: { id
       update({ availability: [], availabilityStatus: 'idle' });
     }
   }, [key, enabled, contextCurrent]);
-  const authorized = () => Boolean(uid && identity.current === current && mounted.current === current && permission.current && Number.isSafeInteger(sourceRevision) && sourceRevision >= 0 && source.status === 'confirmed' && source.startAt > Date.now());
+  const authorized = () => Boolean(uid && identity.current === current && mounted.current === current && permission.current && Number.isSafeInteger(sourceRevision) && sourceRevision >= 0 && source.status === 'confirmed' && rescheduleSourceOpen(source, currentClock.current));
   const canSelect = () => authorized() && !latest.current.frozen && !latest.current.busy && !latest.current.uncertain && !latest.current.result && !mutation.current;
   function setSelection(value: Selection) {
     if (!canSelect()) return;

@@ -30,11 +30,15 @@ import { bookingSubjectHash } from './booking-subject-consent';
 import { waitlistDocumentId, parseCanonicalWaitlistRecord, readOwnerWaitlistProjection, readWaitlistProjectionInTransaction, type WaitlistRecord } from './waitlist';
 import { readOwnerWaitlistDetailInTransaction } from './owner-waitlist';
 import { readBookingDataPolicy } from './booking-data-policy';
+import { bookingTargetAllowed, DEFAULT_BOOKING_TIME_POLICY, type BookingTimePolicy } from '@/lib/booking-time-rules';
+import { readBookingTimePolicy, serverBookingTimePolicyFingerprint } from './booking-time-rules';
+import { assertTimeTarget } from './booking-time-terms';
 import { readResourceSchedulePolicy, resourceDayScheduleFingerprint } from './resource-schedules';
 import { assertConsent } from './consent';
 import { prepareBookingActionAdmission } from './booking-action-admission';
 import { prepareAppointmentInTransaction } from './bookings';
 import { assertClientCanBook } from './client-policy';
+import { assertBookingAdmission } from './booking-admission';
 import { bookingSchema } from './schemas';
 
 export const waitlistOfferHeadSchema = z.object({ version: z.literal(1), businessId: id, waitlistRecordId: id, revision: revision.min(1), entryId: id, currentOfferId: id }).strict();
@@ -48,8 +52,10 @@ export function readWaitlistOfferHead(value: unknown, scope: { businessId: strin
 }
 export const waitlistOfferProposalSchema = z.object({ id, requestId, createdAt: timestamp, expiresAt: timestamp, subjectCase: waitlistOfferSelfCaseSchema,
   catalogFingerprint: fingerprint, resourceScheduleFingerprint: fingerprint, policyRevision: revision,
+  timingFingerprint: fingerprint.optional(),
 }).strict().refine(value => value.createdAt < value.expiresAt && value.subjectCase.bookingRequestId === value.requestId);
 export type WaitlistOfferProposal = z.infer<typeof waitlistOfferProposalSchema>;
+const DEFAULT_TIMING_FINGERPRINT = serverBookingTimePolicyFingerprint(DEFAULT_BOOKING_TIME_POLICY);
 const catalogLabel = z.string().min(1).max(120).refine(value => !/[\x00-\x1f\x7f]/.test(value));
 export const waitlistOfferCatalogSchema = z.object({
   service: z.object({ id, name: catalogLabel, description: z.string().max(SERVICE_DESCRIPTION_MAX_LENGTH).optional(), category: z.string().max(SERVICE_CATEGORY_MAX_LENGTH).optional(),
@@ -62,7 +68,7 @@ const base = {
   clientUid: uid, ownerActorUid: uid, requestId, commandFingerprint: fingerprint, requestFingerprint: fingerprint,
   dateKey: waitlistOfferTargetSchema.shape.dateKey, createdAt: timestamp, expiresAt: timestamp,
   target: waitlistOfferTargetSchema.safeExtend({ intakeFields: waitlistOfferIntakeFieldsSchema }), catalog: waitlistOfferCatalogSchema,
-  catalogFingerprint: fingerprint, resourceScheduleFingerprint: fingerprint, policyRevision: revision, proposal: waitlistOfferProposalSchema.nullable(),
+  catalogFingerprint: fingerprint, resourceScheduleFingerprint: fingerprint, policyRevision: revision, timingFingerprint: fingerprint.optional(), proposal: waitlistOfferProposalSchema.nullable(),
 };
 const terminal = { closedAt: timestamp, closedByUid: uid };
 // Refinements also run after continuable child issues; derive without throwing
@@ -83,6 +89,8 @@ export const waitlistOfferRecordSchema = z.discriminatedUnion('state', [
   if (value.closedAt !== null && (value.closedAt < value.createdAt || proposal && value.closedAt < proposal.createdAt || value.state === 'expired' && value.closedAt < value.expiresAt)) return false;
   if (proposal && (proposal.createdAt < value.createdAt || proposal.expiresAt !== value.expiresAt || proposal.catalogFingerprint !== value.catalogFingerprint
     || proposal.resourceScheduleFingerprint !== value.resourceScheduleFingerprint || proposal.policyRevision !== value.policyRevision
+    || (value.timingFingerprint !== undefined && proposal.timingFingerprint !== value.timingFingerprint)
+    || (value.timingFingerprint === undefined && proposal.timingFingerprint !== undefined && proposal.timingFingerprint !== DEFAULT_TIMING_FINGERPRINT)
     || proposal.id !== proposalIdFor(value.businessId, value.id, value.clientUid, proposal.requestId))) return false;
   if (booking && (booking.entryId !== value.entryId || booking.proposalId !== proposal?.id || booking.previousWaitlistRevision !== value.waitlistRevision
     || booking.confirmedAt !== value.closedAt || booking.confirmedAt < proposal!.createdAt || booking.confirmedAt >= value.expiresAt
@@ -197,7 +205,7 @@ function catalogFor(business: Business, serviceId: string, resourceId: string) {
   if (!service || !resource?.active || !service.resourceIds.includes(resourceId)) return null;
   return verified(waitlistOfferCatalogSchema, { service, resource: { id: resource.id, name: resource.name, active: resource.active }, intakeFields: business.sarinConfig.intakeFields });
 }
-async function usability(tx: Transaction, business: Business, offer: WaitlistOfferRecord, db: Database): Promise<WaitlistOfferUsability | null> {
+async function usability(tx: Transaction, business: Business, offer: WaitlistOfferRecord, db: Database, policy?: BookingTimePolicy): Promise<WaitlistOfferUsability | null> {
   if (offer.state !== 'offered') return null;
   const record = await readRequest(tx, business.id, offer.waitlistRecordId, db), head = await readHead(tx, business.id, offer.waitlistRecordId, db);
   if (!head.head) throw unverifiable();
@@ -209,17 +217,22 @@ async function usability(tx: Transaction, business: Business, offer: WaitlistOff
   const current = await readWaitlistProjectionInTransaction(tx, { uid: offer.clientUid }, business.id, db);
   const { capability } = await readBookingDataPolicy(business.id, db, tx);
   const catalog = catalogFor(business, offer.target.serviceId, offer.target.resourceId);
+  const bookingTimePolicy = policy ?? await readBookingTimePolicy(tx, business.id, db);
+  const timingFingerprint = serverBookingTimePolicyFingerprint(bookingTimePolicy);
   const schedule = await readResourceSchedulePolicy(tx, business.id, db);
   const scheduleFingerprint = resourceDayScheduleFingerprint(business, schedule, offer.target.resourceId, offer.dateKey);
   const now = Date.now();
   if (now >= offer.expiresAt) return 'expired_pending_close';
   if (business.ownerUid !== offer.ownerActorUid || capability.revision !== offer.policyRevision || !record?.request || !waitlistOfferEligible(capability, record.request.case)) return 'policy_changed';
+  const expectedTimingFingerprint = offer.timingFingerprint ?? DEFAULT_TIMING_FINGERPRINT;
+  if (timingFingerprint !== expectedTimingFingerprint || (offer.proposal?.timingFingerprint !== undefined && offer.proposal.timingFingerprint !== timingFingerprint)) return 'policy_changed';
   const reason = current.state.request?.reason;
   if (reason === 'consent_changed') return 'consent_changed';
   if (!catalog || bookingSubjectHash(catalog) !== offer.catalogFingerprint) return 'catalog_changed';
   if (scheduleFingerprint !== offer.resourceScheduleFingerprint) return 'schedule_changed';
   if (!business.sarinConfig.onboardingCompleted || !business.slug || !isSubscriptionAllowed(business, now) || current.state.request?.status === 'suspended') return 'policy_changed';
-  if (!current.availability.some(row => row.resourceId === offer.target.resourceId && row.slots.includes(offer.target.startTimeStr))) return 'slot_unavailable';
+  if (!bookingTargetAllowed({ policy: bookingTimePolicy, dateKey: offer.dateKey, startAt: offer.target.startAt, now, mode: 'client_booking' })
+    || !current.availability.some(row => row.resourceId === offer.target.resourceId && row.slots.includes(offer.target.startTimeStr))) return 'slot_unavailable';
   return writesEnabled() ? 'ready' : 'disabled';
 }
 function ownerRecovery(actor: ChatActor, offer: WaitlistOfferRecord, status: WaitlistOfferUsability | null, now: number): OwnerWaitlistOfferRecovery {
@@ -255,6 +268,7 @@ export async function createOwnerWaitlistOffer(owner: ChatActor, businessId: str
       const status = await usability(tx, business, offer, db);
       return verified(ownerWaitlistOfferResultSchema, { recovery: ownerRecovery(owner, offer, status, Date.now()), appliedHeadRevision: offer.headRevisionAtCreation, headRevision: head.view.revision, replayed: true });
     }
+    await assertBookingAdmission(tx, business, 'offer', db);
     if (!writesEnabled()) throw new HttpError(503, 'Las nuevas ofertas están en pausa.', 'WAITLIST_OFFERS_DISABLED');
     if (!record?.request || record.request.id !== input.entryId || record.revision !== input.expectedWaitlistRevision || head.view.revision !== input.expectedHeadRevision) throw conflict();
     if (head.view.revision >= Number.MAX_SAFE_INTEGER - 1) throw unverifiable();
@@ -271,6 +285,7 @@ export async function createOwnerWaitlistOffer(owner: ChatActor, businessId: str
     if (record.request.resourceId && record.request.resourceId !== input.selection.resourceId) throw conflict('SLOT_UNAVAILABLE');
     const catalog = catalogFor(business, record.request.serviceId, input.selection.resourceId);
     if (!catalog) throw conflict('SLOT_UNAVAILABLE');
+    const bookingTimePolicy = await readBookingTimePolicy(tx, businessId, db);
     const schedule = await readResourceSchedulePolicy(tx, businessId, db);
     const appointments = await tx.get(businessRef(db, businessId).collection('appointments').where('dateKey', '==', record.request.dateKey).where('status', '==', 'confirmed').orderBy('dateKey'));
     const admit = await prepareBookingActionAdmission(tx, db, owner.uid, businessId, 'proposal', `waitlist-offer-owner:${input.entryId}:${input.requestId}`);
@@ -279,7 +294,7 @@ export async function createOwnerWaitlistOffer(owner: ChatActor, businessId: str
     if (request.expiresAt <= now) throw conflict();
     if (!business.sarinConfig.onboardingCompleted || !business.slug) throw new HttpError(403, 'El negocio todavía no está configurado.');
     if (!isSubscriptionAllowed(business, now)) throw new HttpError(402, 'Las nuevas reservas están en pausa.');
-    const slots = getAvailableSlots({ tenant: business, resourceSchedulePolicy: schedule, dateKey: request.dateKey, serviceId: request.serviceId,
+    const slots = getAvailableSlots({ tenant: business, resourceSchedulePolicy: schedule, bookingTimePolicy, bookingTimeMode: 'client_booking', dateKey: request.dateKey, serviceId: request.serviceId,
       resourceId: input.selection.resourceId, existingAppointments: appointments.docs.map(doc => doc.data() as Appointment), now });
     if (!slots.some(row => row.resourceId === input.selection.resourceId && row.slots.includes(input.selection.startTimeStr))) throw conflict('SLOT_UNAVAILABLE');
     if (head.offer?.state === 'offered' && now < head.offer.expiresAt) throw conflict('OFFER_EXISTS');
@@ -293,6 +308,7 @@ export async function createOwnerWaitlistOffer(owner: ChatActor, businessId: str
       requestId: input.requestId, commandFingerprint, requestFingerprint: waitlistOfferRequestFingerprint(record), dateKey: request.dateKey, createdAt: now,
       expiresAt: waitlistOfferExpiry(now, request.expiresAt, startAt), target, catalog, catalogFingerprint: bookingSubjectHash(catalog),
       resourceScheduleFingerprint: resourceDayScheduleFingerprint(business, schedule, resource.id, request.dateKey), policyRevision: capability.revision,
+      timingFingerprint: serverBookingTimePolicyFingerprint(bookingTimePolicy),
       state: 'offered', proposal: null, booking: null, closedAt: null, closedReason: null, closedByUid: null }, businessId);
     const result = verified(ownerWaitlistOfferResultSchema, { recovery: ownerRecovery(owner, next, 'ready', now), appliedHeadRevision: next.headRevisionAtCreation, headRevision: next.headRevisionAtCreation, replayed: false });
     const nextHead = verified(waitlistOfferHeadSchema, { version: 1, businessId, waitlistRecordId: recordId, revision: next.headRevisionAtCreation, entryId: input.entryId, currentOfferId: next.id });
@@ -429,8 +445,9 @@ function offerExpired(offer: WaitlistOfferRecord, now: number, record?: Waitlist
 async function freshClientOffer(tx: Transaction, client: ChatActor, business: Business, offer: WaitlistOfferRecord, db: Database, allowOccupied: boolean) {
   const record = await readRequest(tx, business.id, offer.waitlistRecordId, db), head = await readHead(tx, business.id, offer.waitlistRecordId, db);
   if (!record?.request || record.ownerUid !== client.uid || matchingCurrent(head, record)?.id !== offer.id) throw conflict();
-  const status = await usability(tx, business, offer, db);
-  if (status === 'expired_pending_close') return { record, expired: true };
+  const policy = await readBookingTimePolicy(tx, business.id, db);
+  const status = await usability(tx, business, offer, db, policy);
+  if (status === 'expired_pending_close') return { record, policy, expired: true };
   if (business.ownerUid !== offer.ownerActorUid) throw conflict();
   if (status === 'consent_changed') throw new HttpError(428, 'Revisa los permisos actuales de la solicitud.', 'CONSENT_REQUIRED');
   if (!business.sarinConfig.onboardingCompleted || !business.slug) throw new HttpError(403, 'El negocio todavía no está configurado.');
@@ -443,7 +460,7 @@ async function freshClientOffer(tx: Transaction, client: ChatActor, business: Bu
   // Confirmation delegates the occupied-target decision to the real helper.
   // Its existing discriminator must expose an inconsistent already-created ID.
   if (status !== 'ready' && !(allowOccupied && status === 'slot_unavailable')) throw conflict(status === 'slot_unavailable' ? 'SLOT_UNAVAILABLE' : 'OFFER_CHANGED');
-  return { record, expired: offerExpired(offer, Date.now(), record) };
+  return { record, policy, expired: offerExpired(offer, Date.now(), record) };
 }
 export async function prepareClientWaitlistOffer(client: ChatActor, businessId: string, offerId: string, supplied: { requestId: string }, db: Database = getAdminDb()): Promise<ClientWaitlistOfferRecovery> {
   scope(client, businessId); id.parse(offerId); const input = waitlistOfferProposalCommandSchema.parse(supplied);
@@ -463,10 +480,13 @@ export async function prepareClientWaitlistOffer(client: ChatActor, businessId: 
     const admit = await prepareBookingActionAdmission(tx, db, client.uid, businessId, 'proposal', `waitlist-offer-client:${offerId}:${input.requestId}`);
     const now = Date.now();
     if (offerExpired(offer, now, current.record)) return clientRecovery(tx, client, business, offer, db);
+    // Admission can consume the last millisecond of lead time while the offer TTL remains valid.
+    assertTimeTarget(current.policy, offer.target, now);
     if (!isSubscriptionAllowed(business, now)) throw new HttpError(402, 'Las nuevas reservas están en pausa.');
     const proposal = verified(waitlistOfferProposalSchema, { id: waitlistOfferProposalId(businessId, offerId, client.uid, input.requestId), requestId: input.requestId,
       createdAt: now, expiresAt: offer.expiresAt, subjectCase: { bookingRequestId: input.requestId, subjectKind: 'self' },
-      catalogFingerprint: offer.catalogFingerprint, resourceScheduleFingerprint: offer.resourceScheduleFingerprint, policyRevision: offer.policyRevision });
+      catalogFingerprint: offer.catalogFingerprint, resourceScheduleFingerprint: offer.resourceScheduleFingerprint, policyRevision: offer.policyRevision,
+      timingFingerprint: offer.timingFingerprint ?? DEFAULT_TIMING_FINGERPRINT });
     const next = parseCanonicalWaitlistOffer(offerId, { ...offer, proposal }, businessId);
     // Build recovery before admission/write; no read can follow either apply.
     const recovery = verified(clientWaitlistOfferRecoverySchema, { businessId, viewerUid: client.uid, serverNow: now, writesEnabled: writesEnabled(),
@@ -528,7 +548,7 @@ export async function confirmClientWaitlistOffer(client: ChatActor, businessId: 
     const booked = parseCanonicalWaitlistOffer(offerId, { ...offer, state: 'booked', booking: proof, closedAt: now, closedReason: 'booked', closedByUid: client.uid }, businessId);
     const confirmation = verified(waitlistOfferConfirmationSchema, { proof, appointment, replayed: false });
     // All evidence/DTOs are prepared before the first write. No await/read follows.
-    prepared.apply();
+    prepared.apply(now);
     tx.set(businessRef(db, businessId).collection('waitlistRequests').doc(offer.waitlistRecordId), tombstone);
     tx.set(offersRef(db, businessId).doc(offerId), booked);
     return confirmation;

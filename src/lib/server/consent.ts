@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { z } from 'zod';
 import { getAdminDb } from '@/lib/firebase/admin';
 import type { Database, Transaction } from '@/lib/storage/types';
-import { consentContent, type ConsentBusiness, type ConsentDocuments, type ConsentReceipt, type ConsentScope, type ConsentStatus } from '@/lib/legal';
+import { consentContent, independentLegalProfile, type ConsentBusiness, type ConsentDocuments, type ConsentReceipt, type ConsentScope, type ConsentStatus } from '@/lib/legal';
 import type { ChatActor } from '@/types/chat';
 import { documentIdSchema, requestIdSchema } from './schemas';
 import { HttpError } from './http';
@@ -83,7 +83,7 @@ async function verifiedReceipt(current: Awaited<ReturnType<typeof state>>, db: D
 }
 export async function assertConsent(uid: string, scope: ConsentScope, business?: ConsentBusiness, db: Database = getAdminDb(), tx?: Transaction): Promise<void> {
   const current = await state(uid, scope, business, db, tx);
-  if (!current.value?.active || current.value.fingerprint !== current.documents.fingerprint) throw new HttpError(428, scope === 'account' ? 'Revisa y acepta las condiciones y la autorización de tu cuenta antes de nuevas operaciones.' : scope === 'platform_support' ? 'Autoriza el soporte de la plataforma SarinBot antes de continuar.' : 'Autoriza el chat y las reservas de este negocio antes de continuar.', 'CONSENT_REQUIRED');
+  if (!current.value?.active || current.value.fingerprint !== current.documents.fingerprint) throw new HttpError(428, scope === 'account' ? 'Revisa y acepta las condiciones y la autorización de tu cuenta antes de nuevas operaciones.' : scope === 'platform_support' ? 'Autoriza el soporte de la plataforma antes de continuar.' : 'Autoriza el chat y las reservas de este negocio antes de continuar.', 'CONSENT_REQUIRED');
   await verifiedReceipt(current, db, tx);
 }
 /** Read-only anchor for optional features; a later reauthorization never restores an old opt-in. */
@@ -95,6 +95,7 @@ export async function readVerifiedConsentAnchor(uid: string, scope: ConsentScope
 }
 export async function updateConsent(user: ChatActor, supplied: ConsentInput, db: Database = getAdminDb()): Promise<ConsentStatus> {
   const input = consentInputSchema.parse(supplied), businessId = input.scope === 'business_client' ? input.businessId! : null;
+  const linkedChannel = !independentLegalProfile && (input.scope === 'account' || input.scope === 'platform_support');
   const receiptId = `consent_receipt_${hash([user.uid, input.scope, businessId, input.requestId])}`;
   const reference = db.collection('serverSettings').doc(receiptId), operationHash = hash(input);
   await db.runTransaction(async tx => {
@@ -117,17 +118,17 @@ export async function updateConsent(user: ChatActor, supplied: ConsentInput, db:
     if (accepting && input.scope !== 'account') await assertConsent(user.uid, 'account', undefined, db, tx);
     const profileRef = db.collection('users').doc(user.uid);
     const profile = accepting && input.scope === 'account' ? await tx.get(profileRef) : null;
-    const cancellation = input.scope === 'account' || input.scope === 'platform_support' ? await readOwnerWorkCancellation(user.uid, tx, db) : null;
+    const cancellation = linkedChannel ? await readOwnerWorkCancellation(user.uid, tx, db) : null;
     const revision = (current.value?.revision ?? 0) + 1, occurredAt = Date.now();
     const receipt: ConsentReceipt = { uid: user.uid, scope: input.scope, businessId, requestId: input.requestId, action: input.action, revision, occurredAt, preauthorizedAt: preauthorized?.issuedAt ?? null,
       termsAccepted: accepting, dataAuthorized: accepting, documents: current.documents };
-    stageOwnerWorkCancellation(cancellation, tx, db, occurredAt);
+    if (linkedChannel) stageOwnerWorkCancellation(cancellation, tx, db, occurredAt);
     tx.create(reference, { ...receipt, operationHash });
     tx.set(current.reference, { version: 1, uid: user.uid, scope: input.scope, businessId, revision, active: accepting, fingerprint: current.documents.fingerprint, receiptId });
     if (claimRef) tx.create(claimRef, { uid: user.uid, receiptId, occurredAt });
     if (accepting && input.scope === 'account' && !profile?.exists) tx.set(profileRef, { uid: user.uid, email: user.email ?? '', displayName: typeof user.name === 'string' ? user.name : '', visitedTenants: [], createdAt: occurredAt });
   });
-  if ((input.scope === 'account' || input.scope === 'platform_support') && process.env.PLATFORM_WHATSAPP_PROCESSING_ENABLED === 'true') { const { recognizePlatformWorkCancellation } = await import('./platform-whatsapp-worker'); await recognizePlatformWorkCancellation(); }
+  if (linkedChannel && process.env.PLATFORM_WHATSAPP_PROCESSING_ENABLED === 'true') { const { recognizePlatformWorkCancellation } = await import('./platform-whatsapp-worker'); await recognizePlatformWorkCancellation(); }
   const business = businessId ? (await db.collection('businesses').doc(businessId).get()).data() as ConsentBusiness : undefined;
   return readConsent(user.uid, input.scope, business, db);
 }

@@ -1,32 +1,19 @@
 # AgendIA repository guidelines
 
-AgendIA is the independent commercial appointment UI. Read `DESIGN.md` before changing interfaces. Preserve Agenda clara, the approved AgendIA name and slogan, Sarin Bot assistant attribution, and ALS Development Studio credits.
+AgendIA owns its commercial appointment product, API, data, administration and planning. Read `DESIGN.md` before changing interfaces. Preserve Agenda clara, the approved AgendIA name and slogan, Sarin Bot as mascot and assistant, and ALS Development Studio credits.
 
-- Use Node 24.22.1 and pnpm 11.23.0; preserve the existing lockfile and pinned dependencies.
-- `src/app/`, `src/components/`, `src/hooks/` and `src/lib/client/` contain the UI. `pages-gateway/worker.mjs` is the public trust boundary.
-- Deploy only Pages `agendia-app` and Worker/Container `agendia-web`. The API binding may reference existing `sarin-bot-app`; no deployment command here may modify it.
-- The API, D1/R2, Firebase Admin, inference queue, provider settings, WhatsApp and webhooks remain in Sarin Hub. Never create a second commercial database, inference queue or WhatsApp worker.
-- The AgendIA image must exclude `src/app/api`, `src/app/admin` and instrumentation. Start only `node server.js`; never use the inherited Sarin container startup or WIF helpers.
-- Inherited server sources and tests are contract references, not a deployment target. Do not reactivate their routes to make local tests or development convenient.
-- The sole Fresha implementation progress authority is `E:/Proyectos/Sarin Bot/docs/implementation/fresha/tasks.json`. Do not copy it or create a second mutable progress file in AgendIA; inherited implementation documents are reference only.
-- Keep API authentication and the real Origin header. Reject administrative/internal/webhook/issuer paths, encoded bypasses and arbitrary redirects at the gateway and UI host.
-- No Admin credentials, tokens, private exports or runtime secrets in Git, build arguments or frontend bundles. Only the four reviewed public Firebase values enter the UI build.
-- Use strict TypeScript, two spaces and semicolons, following adjacent quote style.
-- Validate with `pnpm run typecheck`, `pnpm test`, gateway tests, `pnpm --filter agendia-cloudflare-host run check`, `pnpm run build:pages`, and a real UI-only Docker build/smoke when changing infrastructure.
-- `scripts/deploy-agendia.mjs` without arguments validates scope only. Deployment, remote configuration and real sends must stay within explicit session authorization; prepare concrete changes and checks first.
-- Preserve old browser data; removing a surface never authorizes purging previous personal chat or Vault data.
-- Sarin engine hostnames are only under `alsdevstudio.com`. Never use the other projects' domains.
+## Ejecución y alcance
+
+- En este proyecto `/avanzar` siempre corresponde a [la skill local](.agents/skills/avanzar/SKILL.md). No ejecutes una skill homónima de otro producto. La única fuente de progreso es [el registro de AgendIA](docs/implementation/agendia/tasks.json). Usa el selector y las transiciones de la [guía](docs/implementation/agendia/PLAN.md). El historial de Fresha sirve para consultar requisitos.
+- Antes de elegir la siguiente tarea, ejecuta `node .agents/skills/avanzar/scripts/check-plan.mjs --next` desde esta raíz. Conserva el trabajo activo y los cambios locales. El plan no requiere otro checkout.
+- Usa Node 24.22.1, pnpm 11.23.0, el lockfile existente y TypeScript estricto. Sigue el estilo local con dos espacios y punto y coma en código.
+- La interfaz se ubica en `src/app`, `src/components`, `src/hooks` y `src/lib/client`. La API comercial vive en `src/app/api` y `src/lib/server`. El gateway público es `pages-gateway/worker.mjs`. Preserva Origin, el token de autorización y los límites de cada servicio.
+- El perfil propio usa Pages `agendia-app`, interfaz `agendia-web`, API privada `agendia-api`, D1 `agendia-data`, R2 `agendia-files` y un proyecto Firebase exclusivo. Ver [independencia](docs/independencia.md). La configuración predeterminada solo mantiene la transición de producción. No mezcles perfiles, privilegios ni recursos.
+- La imagen de UI excluye API, Hub e instrumentación. El único panel propio es `/admin/agendia`. La API no admite las rutas internas, configuración del Hub, emisores, webhooks ni operaciones de WhatsApp. Solo cuatro valores públicos de Firebase pueden entrar en la compilación del cliente. No guardes secretos, tokens ni exportaciones privadas en Git ni en imágenes.
+- Inicia la infraestructura propia vacía de datos comerciales. No importes usuarios, UID, permisos ni datos de Sarin. Mantén desactivados WhatsApp de plataforma y los envíos reales hasta que se autoricen. Preserva los contactos de cada negocio y los datos previos del navegador.
+- Para publicar, cambiar infraestructura, migrar, enviar o conceder privilegios aplica la autorización explícita de la sesión al alcance indicado. `node scripts/deploy-agendia.mjs` sin argumentos solo valida la publicación de transición. Nunca modifiques servicios de Sarin desde este repositorio.
+- Verifica con `pnpm run typecheck`, `pnpm test`, `pnpm audit --audit-level=high`, `node --test pages-gateway/tests/*.test.mjs`, `pnpm --filter agendia-cloudflare-host run check`, `pnpm run build:pages` y las pruebas del plan. Para infraestructura comprueba también las imágenes Docker de UI y API sin credenciales reales.
 
 ## Cierre obligatorio: dónde continuar
 
-Al terminar cualquier tarea, también fuera de `/avanzar`, cerrar la respuesta en español con **«Continuar en: <Sarin Bot o AgendIA> — <carpeta absoluta>. Acción: <seguir en este proyecto o cambiar al proyecto indicado>. Motivo: <siguiente trabajo concreto>.»** Esta indicación va al final, después del resultado, comprobaciones y recomendaciones aplicables.
-
-Elegir el destino por el trabajo pendiente, no por el nombre de este chat, el editor, el modelo ni el repositorio recién modificado:
-
-- **Sarin Bot — `E:/Proyectos/Sarin Bot`:** motor compartido, API, datos, inferencia, WhatsApp, Hub administrativo y landing del servicio de chatbot.
-- **AgendIA — `E:/Proyectos/AgendIA`:** pantallas y experiencia de citas, marca comercial, gateway y despliegue de su interfaz.
-- **Trabajo mixto:** indicar primero el proyecto del siguiente paso ejecutable y después el cambio al otro proyecto, con el orden y la dependencia concreta. Evitar un cierre ambiguo como «seguir en ambos».
-
-Para `/avanzar`, consultar el selector y el estado vigente en el único controlRoot de Sarin Bot antes de indicar la siguiente tarea; no fijar un ID histórico ni deducir el repositorio solo de `workspace.codeRoot`. Distinguir dónde se coordina el plan de dónde se implementa su interfaz. Si falta adaptar el coordinador para una tarea mixta, indicar esa adaptación como paso previo en Sarin Bot. Una tarea incompleta retoma su pendiente en el repositorio correspondiente; no anunciar otra tarea como lista. Si no hay siguiente tarea elegible o no se conoce su alcance, decirlo y señalar Sarin Bot como lugar de revisión del plan, sin inventar una selección ni marcar progreso.
-
-En un cambio de proyecto, incluir un mensaje breve para pegar en la nueva sesión con el objetivo pendiente, tarea/ID si existe, repositorio/carpeta y referencias a contratos, commits o verificaciones relevantes. Referenciar el estado canónico en Sarin Bot; conservar una sola autoridad de progreso.
+Cierra en español incluso fuera de `/avanzar` con **«Continuar en: AgendIA — `E:/Proyectos/AgendIA`. Acción: seguir en este proyecto. Motivo: <siguiente trabajo concreto>.»** Consulta el selector vigente. Describe cualquier bloqueo de forma concreta. Solo si el siguiente objetivo pertenece expresamente a otro producto, indica su carpeta, el cambio de proyecto y un mensaje breve de continuidad sin duplicar estados.

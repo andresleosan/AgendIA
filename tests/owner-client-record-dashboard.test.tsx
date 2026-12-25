@@ -1,3 +1,4 @@
+import { confirmOwnerCancel, mockCancelSession } from './owner-cancel-fixtures';
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(), usePathname: () => '/dashboard', useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock('@/hooks/use-resource-schedules', () => ({ useResourceSchedules: vi.fn(() => ({ view: null, phase: 'loading' })) }));
 import { act, createElement, type ReactNode } from 'react';
@@ -73,7 +74,10 @@ it('savingRefBlocksOpenAndNavigate', async () => {
   expect(calendar().selectedDate).toBe(row.dateKey); expect(records()).toHaveLength(1); expect(tree!.root.findAllByType(OwnerClientRecordPanel)).toHaveLength(1);
   await act(async () => cards.onAttendanceBusyChange(row.id, false)); const pending = deferred<unknown>(); state.api.mockReturnValue(pending.promise);
   const current = list(), currentPanel = tree!.root.findByType(OwnerClientRecordPanel).props;
-  await act(async () => { current.onCancel(row.id); currentPanel.onOpenAppointment({ appointmentId: target.id, dateKey: otherDay }); }); expect(calendar().selectedDate).toBe(row.dateKey);
+  mockCancelSession();
+  await act(async () => current.onCancel(row.id));
+  await act(async () => tree!.root.findByProps({ 'aria-label': 'Motivo de la cancelación' }).props.onChange({ target: { value: 'booking_error' } }));
+  await act(async () => { buttons('Confirmar cancelación')[0].props.onClick(); currentPanel.onOpenAppointment({ appointmentId: target.id, dateKey: otherDay }); }); expect(calendar().selectedDate).toBe(row.dateKey);
   await click('Cerrar'); await act(async () => current.onOpenClientRecord(row)); expect(tree!.root.findAllByType(OwnerClientRecordPanel)).toHaveLength(0);
 });
 it('recordNavigationUsesExistingAgendaReadAndFocusesCanonicalRow', async () => {
@@ -137,6 +141,7 @@ it('canonicalSourceChangeClosesSelectionBeforeARecordCanPublish', async () => {
   expect(tree!.root.findAllByType(OwnerClientRecordPanel)).toHaveLength(0); expect(old[1].signal.aborted).toBe(true); await act(async () => pending.resolve(page())); expect(text(tree!.root)).not.toContain('Record resource');
 });
 it('successfulCancelInvalidatesTheSelectedAccountRecord', async () => {
-  await mount(); await open(); const pending = deferred<unknown>(); state.api.mockImplementation((path: string, init?: RequestInit) => path.endsWith('/client-record') ? pending.promise : Promise.resolve({ appointment: { ...row, status: 'cancelled_by_owner' }, appointments: [{ ...row, status: 'cancelled_by_owner' }] }));
-  await click('Actualizar', 1); const old = records().at(-1)!; await click('Cancelar cita'); expect(old[1].signal.aborted).toBe(true); expect(records().length).toBeGreaterThan(2); expect(daily()).toHaveLength(2); expect(tree!.root.findByType(OwnerClientRecordPanel).props.invalidation).toBe(1);
+  mockCancelSession();
+  await mount(); await open(); const pending = deferred<unknown>(); state.api.mockImplementation((path: string, init?: RequestInit) => path.endsWith('/client-record') ? pending.promise : Promise.resolve({ ...(init?.method === 'PATCH' ? { receipt: { ...JSON.parse(String(init.body)), businessId: row.tenantId, recordedAt: Date.now() } } : {}), appointment: { ...row, status: 'cancelled_by_owner' }, appointments: [{ ...row, status: 'cancelled_by_owner' }] }));
+  await click('Actualizar', 1); const old = records().at(-1)!; await click('Cancelar cita'); await confirmOwnerCancel(tree!); expect(old[1].signal.aborted).toBe(true); expect(records().length).toBeGreaterThan(2); expect(daily()).toHaveLength(2); expect(tree!.root.findByType(OwnerClientRecordPanel).props.invalidation).toBe(1);
 });

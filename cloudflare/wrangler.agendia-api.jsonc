@@ -1,0 +1,66 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "agendia-api",
+  "main": "src/agendia-api.ts",
+  "compatibility_date": "2026-10-13",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": {
+    "enabled": false,
+    "logs": {
+      "enabled": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  },
+  "containers": [
+    {
+      "class_name": "AgendiaApi",
+      "scheduling_policy": "default",
+      "image": "../Dockerfile.api",
+      "image_build_context": "..",
+      "instance_type": "basic",
+      "max_instances": 1,
+      "observability": {
+        "enabled": false
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "AGENDIA_API_CONTAINER",
+        "class_name": "AgendiaApi"
+      }
+    ]
+  },
+  "exports": {
+    "AgendiaApi": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "AGENDIA_DB",
+      "database_name": "agendia-data",
+      "database_id": "cc9eba64-807c-446d-a56c-d05a6feafa1d",
+      "migrations_dir": "migrations-agendia"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "AGENDIA_FILES",
+      "bucket_name": "agendia-files"
+    }
+  ],
+  "vars": {
+    "AGENDIA_FIREBASE_PROJECT_ID": "",
+    "AGENDIA_PUBLIC_ORIGIN": "https://agendia-app.pages.dev"
+  }
+}

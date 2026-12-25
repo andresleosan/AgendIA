@@ -1,5 +1,7 @@
 "use client";
 
+import { useRef, useState } from 'react';
+import { AppointmentVisitControls } from '@/components/appointment-visit-controls';
 import type { Appointment, Business } from '@/types/firestore';
 import type { OwnerAgendaDay } from '@/lib/owner-agenda';
 import { getOwnerAgendaDayLayout, getOwnerAgendaResources } from '@/lib/owner-agenda';
@@ -10,13 +12,18 @@ import type { OwnerRequestScope } from '@/lib/client/owner-request-scope';
 export type OwnerAgendaAppointmentsProps = {
   business: Business; dateKey: string; day: OwnerAgendaDay | null; resourceId: string | null; saving: boolean;
   onAttendanceBusyChange: (appointmentId: string, busy: boolean) => void;
+  cancellationPending?: string;
   onCancel: (appointmentId: string) => void; onSaved: (saved: Appointment) => void;
   onOpenClientRecord: (appointment: Appointment) => void;
   onReschedule?: (appointmentId: string) => void; requestScope?: OwnerRequestScope;
   canManageAttendance?: (appointmentId: string) => boolean;
 };
 
-export function OwnerAgendaAppointments({ business, dateKey, day, resourceId, saving, onCancel, onSaved, onAttendanceBusyChange, onOpenClientRecord, onReschedule, requestScope, canManageAttendance }: OwnerAgendaAppointmentsProps) {
+export function OwnerAgendaAppointments({ business, dateKey, day, resourceId, saving, cancellationPending, onCancel, onSaved, onAttendanceBusyChange, onOpenClientRecord, onReschedule, requestScope, canManageAttendance }: OwnerAgendaAppointmentsProps) {
+  const [visiting, setVisiting] = useState(false);
+  const visitLock = useRef(false);
+  const attendanceLocks = useRef(new Set<string>());
+  const actionsBusy = saving || visiting;
   const appointments = day?.state === 'ready' ? day.appointments : [];
   const resources = getOwnerAgendaResources(business.resources, day ? [day] : []);
   const warnings = getOwnerAgendaDayLayout(dateKey, appointments).warnings;
@@ -38,10 +45,19 @@ export function OwnerAgendaAppointments({ business, dateKey, day, resourceId, sa
             : !selected.length ? <div className="rounded-2xl border border-dashed border-sarin-line px-5 py-8 text-center"><p className="font-medium">Sin registros para este día{resourceId ? ' y recurso' : ''}.</p><p className="mt-2 text-sm text-sarin-muted">Todavía no hay citas ni bloqueos registrados en esta selección.</p></div>
               : <ol className="space-y-3">{selected.map(appointment => {
                 const blocked = appointment.type === 'manual_block';
+                const walkIn = !blocked && appointment.createdBy === 'manual_panel' && !appointment.client;
                 const labels: Record<Appointment['status'], string> = { confirmed: blocked ? 'Bloqueado' : 'Confirmada', cancelled_by_client: 'Cancelada por cliente', cancelled_by_owner: 'Cancelada por negocio', completed: 'Completada', no_show: 'No asistió' };
                 const status = !blocked && appointment.status === 'completed' ? 'Atendida' : !blocked && appointment.status === 'confirmed' && Number.isFinite(appointment.reservedUntilAt) && Date.now() >= appointment.reservedUntilAt ? 'Pendiente de registrar' : Object.hasOwn(labels, appointment.status) ? labels[appointment.status] : 'Estado sin reconocer';
                 const cancelled = appointment.status === 'cancelled_by_client' || appointment.status === 'cancelled_by_owner';
                 const resource = resources.find(item => item.id === appointment.resourceId)?.label ?? `Recurso no disponible · ${appointment.resourceId}`;
+                const visitDisabled = actionsBusy || !!cancellationPending || canManageAttendance?.(appointment.id) === false;
+                function acquireVisit() {
+                  // The dashboard shares its synchronous navigation lock with attendance.
+                  // A visit cannot share the same appointment's attendance retry exception.
+                  if (visitDisabled || visitLock.current || attendanceLocks.current.size || canManageAttendance?.(appointment.id) === false) return null;
+                  visitLock.current = true; setVisiting(true); onAttendanceBusyChange(appointment.id, true);
+                  return () => { visitLock.current = false; setVisiting(false); onAttendanceBusyChange(appointment.id, false); };
+                }
                 const cardContext = { appointmentId: appointment.id, dateKey, businessId: business.id };
                 return <li key={appointment.id} className="min-w-0">
                   <details data-owner-appointment-id={appointment.id} data-owner-appointment-business={business.id} data-owner-appointment-date={dateKey} className={'group rounded-2xl border border-sarin-line ' + (blocked ? 'bg-sarin-canvas' : 'bg-white')}>
@@ -55,16 +71,23 @@ export function OwnerAgendaAppointments({ business, dateKey, day, resourceId, sa
                     <div className="space-y-3 border-t border-sarin-line px-4 py-4 text-sm sm:px-5">
                       {Object.hasOwn(warnings, appointment.id) && warnings[appointment.id].map(warning => <p key={warning} className="text-amber-800">{warning}</p>)}
                       {appointment.client && <div className="space-y-1"><p className="break-words text-sarin-ink">{appointment.client.name}</p><p className="break-all text-xs text-sarin-muted">{appointment.client.phone || appointment.client.email}</p></div>}
-                      {!blocked && typeof appointment.client?.uid === 'string' && appointment.client.uid.length >= 1 && appointment.client.uid.length <= 128 && !/[\x00-\x1f\x7f]/.test(appointment.client.uid) && <button type="button" disabled={saving} onClick={() => { if (!saving) onOpenClientRecord(appointment); }} className="min-h-11 rounded-xl border border-sarin-line px-4 py-2 text-xs font-medium text-sarin-blue transition hover:bg-sarin-soft disabled:opacity-50">Reservas de esta cuenta</button>}
-                      {!blocked && <p className="break-words [overflow-wrap:anywhere]">{appointment.beneficiary?.kind === 'represented_minor' ? <>Para: {appointment.beneficiary.displayName} · Gestionada por {appointment.client?.name || 'la cuenta reservante'}</> : appointment.beneficiary?.kind === 'self' ? <>Para la persona que reserva · Gestionada por {appointment.client?.name || 'la cuenta reservante'}</> : 'Registro anterior sin beneficiario declarado'}</p>}
+                      {!blocked && typeof appointment.client?.uid === 'string' && appointment.client.uid.length >= 1 && appointment.client.uid.length <= 128 && !/[\x00-\x1f\x7f]/.test(appointment.client.uid) && <button type="button" disabled={actionsBusy} onClick={() => { if (!actionsBusy && !visitLock.current) onOpenClientRecord(appointment); }} className="min-h-11 rounded-xl border border-sarin-line px-4 py-2 text-xs font-medium text-sarin-blue transition hover:bg-sarin-soft disabled:opacity-50">Reservas de esta cuenta</button>}
+                      {walkIn && <p className="text-sm text-sarin-muted">Cita presencial sin ficha de cliente</p>}
+                      {!blocked && !walkIn && <p className="break-words [overflow-wrap:anywhere]">{appointment.beneficiary?.kind === 'represented_minor' ? <>Para: {appointment.beneficiary.displayName} · Gestionada por {appointment.client?.name || 'la cuenta reservante'}</> : appointment.beneficiary?.kind === 'self' ? <>Para la persona que reserva · Gestionada por {appointment.client?.name || 'la cuenta reservante'}</> : 'Registro anterior sin beneficiario declarado'}</p>}
                       <RepresentationReviewControls businessId={business.id} appointment={appointment} onSaved={saved => {
                         if (saved.id === cardContext.appointmentId && saved.dateKey === cardContext.dateKey && saved.tenantId === cardContext.businessId) onSaved(saved);
                       }} />
-                      {!blocked && onReschedule && appointment.status === 'confirmed' && <div className="space-y-2 border-t border-sarin-line pt-3">{appointment.startAt <= Date.now() || appointment.beneficiary?.kind === 'represented_minor' || Object.hasOwn(appointment, 'subjectAuthorization') || Object.hasOwn(appointment, 'representationReview') ? <p className="text-xs text-sarin-muted">El cambio de horario está disponible para citas futuras de alcance general, sin autorizaciones sensibles.</p> : <button type="button" disabled={saving} onClick={() => { if (!saving) onReschedule(appointment.id); }} className="min-h-11 rounded-xl border border-sarin-line px-4 py-2 text-sm font-medium text-sarin-blue disabled:opacity-50">Cambiar horario</button>}</div>}
-                      {!blocked && <AppointmentAttendanceControls businessId={business.id} ownerUid={business.ownerUid} appointment={appointment} requestScope={requestScope} disabled={canManageAttendance ? !canManageAttendance(appointment.id) : saving} canStart={canManageAttendance ? () => canManageAttendance(appointment.id) : undefined} onBusyChange={busy => onAttendanceBusyChange(appointment.id, busy)} onSaved={saved => {
+                      {!blocked && requestScope && requestScope.ownerUid === business.ownerUid && requestScope.businessId === business.id && appointment.dateKey === dateKey &&
+                        <AppointmentVisitControls appointment={appointment} scope={requestScope} disabled={visitDisabled} acquire={acquireVisit} onSaved={onSaved} />}
+                      {!blocked && onReschedule && appointment.visit?.state !== 'arrived' && appointment.status === 'confirmed' && <div className="space-y-2 border-t border-sarin-line pt-3">{appointment.startAt <= Date.now() || appointment.beneficiary?.kind === 'represented_minor' || Object.hasOwn(appointment, 'subjectAuthorization') || Object.hasOwn(appointment, 'representationReview') ? <p className="text-xs text-sarin-muted">El cambio de horario está disponible para citas futuras de alcance general, sin autorizaciones sensibles.</p> : <button type="button" disabled={actionsBusy || cancellationPending === appointment.id} onClick={() => { if (!actionsBusy && !visitLock.current && cancellationPending !== appointment.id) onReschedule(appointment.id); }} className="min-h-11 rounded-xl border border-sarin-line px-4 py-2 text-sm font-medium text-sarin-blue disabled:opacity-50">Cambiar horario</button>}</div>}
+                      {!blocked && <AppointmentAttendanceControls businessId={business.id} ownerUid={business.ownerUid} appointment={appointment} requestScope={requestScope} disabled={visiting || (canManageAttendance ? !canManageAttendance(appointment.id) : saving)}
+                        canStart={() => !visitLock.current && (canManageAttendance?.(appointment.id) ?? !saving)} onBusyChange={busy => {
+                          if (busy) attendanceLocks.current.add(appointment.id); else attendanceLocks.current.delete(appointment.id);
+                          onAttendanceBusyChange(appointment.id, busy);
+                        }} onSaved={saved => {
                         if (saved.id === cardContext.appointmentId && saved.dateKey === cardContext.dateKey && saved.tenantId === cardContext.businessId) onSaved(saved);
                       }} />}
-                      {appointment.status === 'confirmed' && <div className="flex justify-end border-t border-sarin-line pt-3"><button type="button" disabled={saving} onClick={() => { if (!saving) onCancel(appointment.id); }} className="min-h-11 rounded-xl border border-sarin-line px-4 py-2 text-xs font-medium text-sarin-muted transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sarin-blue disabled:opacity-50">Cancelar {blocked ? 'bloqueo' : 'cita'}</button></div>}
+                      {appointment.status === 'confirmed' && <div className="flex justify-end border-t border-sarin-line pt-3"><button type="button" disabled={actionsBusy || (!blocked && !!cancellationPending)} onClick={() => { if (!actionsBusy && !visitLock.current && (blocked || !cancellationPending)) onCancel(appointment.id); }} className="min-h-11 rounded-xl border border-sarin-line px-4 py-2 text-xs font-medium text-sarin-muted transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sarin-blue disabled:opacity-50">Cancelar {blocked ? 'bloqueo' : 'cita'}</button></div>}
                     </div>
                   </details>
                 </li>;

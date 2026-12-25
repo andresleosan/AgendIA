@@ -7,6 +7,8 @@
   "packageManager": "pnpm@11.23.0",
   "scripts": {
     "dev": "next dev",
+    "data:check": "node scripts/agendia-data-local.mjs",
+    "data:init": "node scripts/agendia-data-local.mjs --init",
     "dev:local": "node scripts/dev-local.mjs",
     "doctor": "node --env-file-if-exists=.env.local scripts/doctor.mjs",
     "build": "next build",

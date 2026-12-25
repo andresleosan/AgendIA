@@ -20,7 +20,7 @@ describe('explicit owner WhatsApp linking through real provider, API, poller and
     h.data.account.active = false; h.data.support.active = false; await h.mount();
     const checkboxes = () => h.root().findAllByType('input').filter(node => node.props.type === 'checkbox');
     expect(checkboxes().map(node => node.props.checked)).toEqual([false, false, false, false]);
-    const support = h.root().findByProps({ 'aria-label': 'Permisos de soporte de SarinBot' });
+    const support = h.root().findByProps({ 'aria-label': 'Permisos de soporte compartido' });
     expect(text(support)).toContain(h.data.support.documents.terms);
     await act(async () => { support.findAllByType('input').forEach(node => node.props.onChange({ target: { checked: true } })); });
     expect(support.findByType('button').props.disabled).toBe(true);
@@ -29,14 +29,14 @@ describe('explicit owner WhatsApp linking through real provider, API, poller and
   });
   it('posts only support choices and resets on changed revision/fingerprint and UID', async () => {
     h.data.support.active = false; await h.mount();
-    let support = h.root().findByProps({ 'aria-label': 'Permisos de soporte de SarinBot' });
+    let support = h.root().findByProps({ 'aria-label': 'Permisos de soporte compartido' });
     for (const node of support.findAllByType('input')) await act(async () => node.props.onChange({ target: { checked: true } }));
     await act(async () => support.findByType('form').props.onSubmit({ preventDefault() {} }));
     const body = JSON.parse(String(h.transport.mock.calls.find(([path, init]) => path === '/api/consent' && init?.method === 'POST')?.[1]?.body));
     expect(Object.keys(body).sort()).toEqual(['action', 'dataAuthorized', 'expectedRevision', 'fingerprint', 'requestId', 'scope', 'termsAccepted']);
     expect(body.scope).toBe('platform_support');
     h.data.support = { ...h.data.support, active: false, revision: 3, documents: { ...h.data.support.documents, fingerprint: 'c'.repeat(64) } }; await h.focus();
-    support = h.root().findByProps({ 'aria-label': 'Permisos de soporte de SarinBot' });
+    support = h.root().findByProps({ 'aria-label': 'Permisos de soporte compartido' });
     expect(support.findAllByType('input').map(node => node.props.checked)).toEqual([false, false]);
     await h.emit({ ...h.user, uid: 'owner-b' } as User);
     expect(h.root().findAllByType('input').filter(node => node.props.type === 'checkbox').map(node => node.props.checked)).toEqual([false, false]);

@@ -9,7 +9,7 @@ const plexMono = localFont({ src: "../../public/fonts/ibm-plex-mono-latin.woff2"
 export const metadata: Metadata = {
   metadataBase: new URL("https://agendia-app.pages.dev"),
   title: "AgendIA | Tus clientes agendan, la IA trabaja",
-  description: "Servicios, disponibilidad y agenda para tu negocio. Asistente virtual: Sarin Bot. Desarrollado por ALS Dev Studio.",
+  description: "Servicios, disponibilidad y agenda para tu negocio. Sarin Bot es la mascota y el asistente de AgendIA. Desarrollado por ALS Dev Studio.",
   alternates: { canonical: "/" },
   icons: {
     icon: [
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website", locale: "es_CO", siteName: "AgendIA",
     title: "AgendIA | Tus clientes agendan, la IA trabaja",
-    description: "Reservas por conversación, enlace y QR para tus clientes. Asistente virtual: Sarin Bot. Desarrollado por ALS Dev Studio.",
+    description: "Reservas por conversación, enlace y QR para tus clientes. Sarin Bot es la mascota y el asistente de AgendIA. Desarrollado por ALS Dev Studio.",
     url: "/",
   },
 };

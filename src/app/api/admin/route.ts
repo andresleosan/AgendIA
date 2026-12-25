@@ -14,6 +14,23 @@ export async function GET(request: Request) {
   try {
     const user = await requireSuperadmin(request);
     const parameters = new URL(request.url).searchParams;
+    if (process.env.AGENDIA_API_RUNTIME === 'independent') {
+      if ([...parameters.keys()].some(key => key !== 'receiptId') || parameters.getAll('receiptId').length > 1) throw new HttpError(400, 'Consulta inválida.');
+      const scope = 'agendia';
+      if (parameters.has('receiptId')) {
+        const receiptDataUrl = await readReceiptImage(user, documentIdSchema.parse(parameters.get('receiptId')));
+        return NextResponse.json({ scope, receiptDataUrl }, { headers });
+      }
+      const [snapshot, payments] = await Promise.all([getAdminDb().collection('businesses').orderBy('createdAt', 'desc').limit(500).get(), readReceipts()]);
+      const businesses = snapshot.docs.map(document => {
+        const { name, slug, ownerEmail, subscription } = document.data() as Business;
+        const { status, currentPeriodEndsAt } = subscription;
+        return { id: document.id, name, slug, ownerEmail, subscription: { status, currentPeriodEndsAt } };
+      });
+      const receipts = payments.map(({ id, tenantId, tenantName, amountCOP, kind, planId, periodDays, responseAllowance, appointmentAllowance, bankSelected, status, rejectionReason, submittedAt }) =>
+        ({ id, tenantId, tenantName, amountCOP, kind, planId, periodDays, responseAllowance, appointmentAllowance, bankSelected, status, rejectionReason, submittedAt }));
+      return NextResponse.json({ scope, businesses, receipts }, { headers });
+    }
     if (parameters.getAll('focusPayment').length > 1) throw new HttpError(400, 'Selecciona un solo pago.');
     const focusedValue = parameters.get('focusPayment');
     const focusPayment = focusedValue === null ? undefined : documentIdSchema.parse(focusedValue);
@@ -34,6 +51,12 @@ export async function GET(request: Request) {
 export async function PATCH(request: Request) {
   try {
     await requireSuperadmin(request);
+    if (process.env.AGENDIA_API_RUNTIME === 'independent') {
+      if (new URL(request.url).search) throw new HttpError(400, 'Consulta inválida.');
+      const input = await readJson(request, adminActionSchema.options[0], 4096);
+      const { receipt: { id, status, tenantId } } = await reviewPayment(input.paymentId, input.action, input.rejectionReason);
+      return NextResponse.json({ scope: 'agendia', receipt: { id, status, tenantId } }, { headers });
+    }
     const input = await readJson(request, adminActionSchema, 32 * 1024);
     if (input.action === 'settings') return NextResponse.json({ settings: await saveSettings(input.settings) }, { headers });
     const result = await reviewPayment(input.paymentId, input.action, input.rejectionReason);

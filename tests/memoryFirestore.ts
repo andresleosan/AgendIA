@@ -35,6 +35,7 @@ export function memoryFirestore(initial: Record<string, Data> = {}) {
         const data = source.get(path)!.data;
         const nested = field === '__name__' ? path.split('/').at(-1) : nestedValue(data, field);
         if (nested === undefined) return false;
+        if (nested === null) return operator === '==' && value === null;
         if (operator === '==') return nested === value;
         const comparison = typeof nested === 'number' && typeof value === 'number' ? nested - value : typeof nested === 'string' && typeof value === 'string' ? ordinal(nested, value) : null;
         if (comparison === null) throw new Error('Unsupported fixture comparison');

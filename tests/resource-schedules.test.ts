@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Business, DaySchedule, Tenant } from '@/types/firestore';
 import { getAvailableSlots } from '@/lib/sarin/availability';
+import { DEFAULT_BOOKING_TIME_POLICY } from '@/lib/booking-time-rules';
 import { canonicalResourceScheduleRules, emptyResourceSchedulePolicy, resolveResourceDaySchedule, resourceSchedulePolicySchema, resourceScheduleRulesSchema, type ResourceSchedulePolicy, type ResourceScheduleRules } from '@/lib/resource-schedules';
 
 const closed = (): DaySchedule => ({ isOpen: false, intervals: [] });
@@ -8,7 +9,8 @@ const open = (start = '09:00', end = '12:00'): DaySchedule => ({ isOpen: true, i
 const week = (monday = open()): Business['weeklySchedule'] => Object.fromEntries(Array.from({ length: 7 }, (_, i) => [i, i === 1 ? monday : closed()]));
 const business = (): Tenant => ({ id: 'demo-schedule', weeklySchedule: week(), resources: [{ id: 'a', name: 'A', active: true }, { id: 'b', name: 'B', active: true }, { id: 'inactive', name: 'Inactive', active: false }], services: [{ id: 's', name: 'Service', price: 0, durationMinutes: 30, bufferMinutes: 15, resourceIds: ['a', 'b', 'inactive'] }] }) as Tenant;
 const policy = (rules: Partial<ResourceScheduleRules> = {}): ResourceSchedulePolicy => ({ ...emptyResourceSchedulePolicy('demo-schedule'), revision: 1, updatedAt: 1, rules: { weekly: [], exceptions: [], closures: [], ...rules } });
-const slots = (p: ResourceSchedulePolicy, tenant = business(), dateKey = '2030-01-07') => getAvailableSlots({ tenant, resourceSchedulePolicy: p, dateKey, serviceId: 's', existingAppointments: [], now: 0 });
+const fixtureNow = Date.parse('2030-01-01T15:00:00Z');
+const slots = (p: ResourceSchedulePolicy, tenant = business(), dateKey = '2030-01-07') => getAvailableSlots({ tenant, resourceSchedulePolicy: p, bookingTimePolicy: DEFAULT_BOOKING_TIME_POLICY, bookingTimeMode: 'client_booking', dateKey, serviceId: 's', existingAppointments: [], now: fixtureNow });
 const resolve = (p: ResourceSchedulePolicy, resourceId = 'a', dateKey = '2030-01-07', common = week()) => resolveResourceDaySchedule({ business: { weeklySchedule: common }, policy: p, resourceId, dateKey });
 
 describe('resource schedules, exceptions and closures', () => {

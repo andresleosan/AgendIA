@@ -61,7 +61,7 @@ export function isUiRequest(request) {
     const sources = url.searchParams.getAll('url');
     return sources.length === 1 && safePath(sources[0]) && /^\/brand\/[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|svg)$/.test(sources[0]);
   }
-  return /^\/(?:dashboard(?:\/(?:onboarding|billing|faq|qr-kit|reminders|reports|schedule|team|waitlist))?|team(?:\/[A-Za-z0-9_-]{1,128})?|b\/[a-z0-9]+(?:-[a-z0-9]+)*|soporte|privacidad|terminos|ayuda)?\/?$/.test(path)
+  return /^\/(?:dashboard(?:\/(?:onboarding|billing|booking-rules|manual-appointment|catalog|faq|qr-kit|reminders|reports|schedule|team|waitlist))?|team(?:\/[A-Za-z0-9_-]{1,128})?|b\/[a-z0-9]+(?:-[a-z0-9]+)*|soporte|privacidad|terminos|ayuda)?\/?$/.test(path)
     || /^\/(?:_next\/static|brand|fonts)\/[A-Za-z0-9_./-]+\.(?:js|css|woff2?|ttf|png|jpe?g|webp|svg|ico|txt)$/.test(path)
     || /^\/(?:favicon\.(?:ico|png)|apple-touch-icon\.png|(?:sarin|agendia)-[a-z0-9-]+\.(?:svg|png|ico)|robots\.txt|sitemap\.xml|manifest\.webmanifest)$/.test(path);
 }
@@ -71,6 +71,29 @@ export function isCommercialApiRequest(request) {
   if (!safePath(url.pathname) || request.headers.has('Next-Action')) return false;
   if (url.pathname === '/api/sarin/health' && [...url.searchParams].some(([key, value]) => key !== 'scope' || value !== 'chat')) return false;
   return rules.some(rule => rule.path.test(url.pathname) && rule.methods.includes(request.method === 'HEAD' ? 'GET' : request.method));
+}
+
+export function isAgendiaAdminPage(request) {
+  const path = new URL(request.url).pathname;
+  return (path === '/admin/agendia' || path === '/admin/agendia/')
+    && ['GET', 'HEAD'].includes(request.method) && !request.headers.has('Next-Action');
+}
+
+const independentAppointments = new RegExp('^' + business + '/(?:inbox|manual-appointments)$');
+const businessCatalog = new RegExp('^' + business + '/catalog$');
+const attendanceVisit = new RegExp('^' + appointment + '/visit$');
+const cancellationReceipt = new RegExp('^' + appointment + '/cancellation$');
+const supportAdmin = new RegExp('^/api/admin/platform-support/conversations(?:/' + ID + '/messages)?$');
+export function isAgendiaApiRequest(request) {
+  const path = new URL(request.url).pathname;
+  if (!safePath(path) || request.headers.has('Next-Action') || path.startsWith('/api/platform-whatsapp/')) return false;
+  if (independentAppointments.test(path)) return request.method === 'GET' || request.method === 'POST';
+  if (businessCatalog.test(path)) return request.method === 'GET' || request.method === 'PATCH';
+  if (attendanceVisit.test(path)) return request.method === 'PATCH';
+  if (cancellationReceipt.test(path)) return request.method === 'GET';
+  if (path === '/api/admin' || path === '/api/admin/payment-accounts' || path === '/api/admin/booking-data-policy') return ['GET', 'HEAD', 'PATCH'].includes(request.method);
+  if (supportAdmin.test(path)) return ['GET', 'HEAD'].includes(request.method) || request.method === 'POST' && path.endsWith('/messages');
+  return isCommercialApiRequest(request);
 }
 
 export function privateHeaders(input = new Headers()) {
@@ -97,7 +120,7 @@ const hop = new Set(['connection', 'keep-alive', 'transfer-encoding', 'te', 'tra
 export function upstreamHeaders(request) {
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()]) {
-    if (hop.has(name.toLowerCase()) || /^(?:cf-access-|x-forwarded-|x-middleware-|x-sarin-|x-original-|x-rewrite-)/i.test(name)
+    if (hop.has(name.toLowerCase()) || /^(?:cf-access-|x-forwarded-|x-middleware-|x-agendia-|x-sarin-|x-original-|x-rewrite-)/i.test(name)
       || ['forwarded', 'x-real-ip', 'true-client-ip', 'cf-connecting-ip', 'cf-connecting-ipv6', 'cf-container-target-port', 'proxy-authorization', 'proxy-authenticate'].includes(name.toLowerCase())) headers.delete(name);
   }
   // Authentication is the Firebase bearer token. Access cookies are not an app credential.
@@ -139,14 +162,17 @@ export async function serviceResponse(request, service) {
 }
 
 export async function handleRequest(request, env) {
-  if (env.AGENDIA_PUBLIC_ORIGIN !== PUBLIC_ORIGIN || !env.SARIN_API || typeof env.SARIN_API.fetch !== 'function'
+  const independent = env.AGENDIA_PROFILE === 'independent';
+  if (independent ? 'SARIN_API' in env : 'AGENDIA_PROFILE' in env || 'AGENDIA_API' in env) return rejected(request, 503);
+  const backend = independent ? env.AGENDIA_API : env.SARIN_API;
+  if (env.AGENDIA_PUBLIC_ORIGIN !== PUBLIC_ORIGIN || !backend || typeof backend.fetch !== 'function'
     || !env.AGENDIA_WEB || typeof env.AGENDIA_WEB.fetch !== 'function' || 'SARIN_APP_HOST' in env) return rejected(request, 503);
   if (new URL(request.url).origin !== PUBLIC_ORIGIN) return rejected(request);
-  const api = isCommercialApiRequest(request);
-  if (!api && !isUiRequest(request)) return rejected(request);
+  const api = independent ? isAgendiaApiRequest(request) : isCommercialApiRequest(request);
+  if (!api && !isUiRequest(request) && !(independent && isAgendiaAdminPage(request))) return rejected(request);
   const origin = request.headers.get('Origin');
   if (origin !== null && origin !== PUBLIC_ORIGIN) return rejected(request, 403);
-  return serviceResponse(request, api ? env.SARIN_API : env.AGENDIA_WEB);
+  return serviceResponse(request, api ? backend : env.AGENDIA_WEB);
 }
 
 export default { fetch: (request, env) => handleRequest(request, env) };

@@ -254,7 +254,7 @@ describe('Booking admission UI integration', () => {
     expect(content()).toContain('La clasificación del negocio no permite iniciar nuevas reservas en este momento');
     const controls = renderer.root.findAllByType('button');
     expect(controls.find(button => button.children.includes('Cambiar horario'))?.props.disabled).toBe(true);
-    expect(controls.find(button => button.children.includes('Hablar con SarinBot'))?.props.disabled).toBe(true);
+    expect(controls.find(button => button.children.includes('Hablar con Sarin Bot'))?.props.disabled).toBe(true);
     expect(content()).toContain('Mis citas');
     expect(content()).toContain('Corte existente');
   });

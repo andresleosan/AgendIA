@@ -1,4 +1,4 @@
-import { Container, getContainer } from '@cloudflare/containers';
+import { Container } from '@cloudflare/containers';
 import { handleUiRequest } from './agendia-router.ts';
 
 interface AgendiaUiBindings { AGENDIA_UI: DurableObjectNamespace<AgendiaWeb>; }
@@ -17,6 +17,6 @@ export class AgendiaWeb extends Container<AgendiaUiBindings> {
 
 export default {
   fetch(request: Request, env: AgendiaUiBindings): Promise<Response> {
-    return handleUiRequest(request, name => getContainer(env.AGENDIA_UI, name));
+    return handleUiRequest(request, name => env.AGENDIA_UI.get(env.AGENDIA_UI.idFromName(name)));
   },
 } satisfies ExportedHandler<AgendiaUiBindings>;

@@ -23,7 +23,7 @@ function defaultSettings(): PlatformSettings {
     return Number.isSafeInteger(price) && price > 0 && price <= 100000000 ? price : fallback;
   };
   return {
-    companyName: 'SarinBot',
+    companyName: process.env.AGENDIA_API_RUNTIME === 'independent' ? 'AgendIA' : 'SarinBot',
     weeklyPriceCOP: configuredPrice(process.env.WEEKLY_PRICE_COP, getBillingPlan('weekly').defaultPriceCOP),
     fortnightlyPriceCOP: configuredPrice(process.env.FORTNIGHTLY_PRICE_COP, getBillingPlan('fortnightly').defaultPriceCOP),
     monthlyPriceCOP: configuredPrice(process.env.MONTHLY_PRICE_COP, getBillingPlan('monthly').defaultPriceCOP),
@@ -95,7 +95,7 @@ export async function submitReceipt(user: DecodedIdToken, input: z.input<typeof 
     const settings = { ...defaultSettings(), ...settingsDocument.data() } as PlatformSettings;
     const amountCOP = commercialPriceCOP(settings, parsed.kind, plan?.id);
     if (parsed.quotedPriceCOP !== undefined && parsed.quotedPriceCOP !== amountCOP) throw new HttpError(409, 'El precio cambió. Revisa el importe actualizado antes de enviar.', 'OFFER_PRICE_CHANGED');
-    const bank = settings.bankAccounts.find((account) => account.id === parsed.bankSelected || account.bankName === parsed.bankSelected);
+    const bank = settings.bankAccounts.find((account) => account.id === parsed.bankSelected || (process.env.AGENDIA_API_RUNTIME !== 'independent' && account.bankName === parsed.bankSelected));
     if (!bank) throw new HttpError(409, 'Selecciona una cuenta bancaria configurada por el administrador.');
     if (business.subscription.lastPaymentId) {
       const previous = await transaction.get(db.collection('paymentReceipts').doc(business.subscription.lastPaymentId));

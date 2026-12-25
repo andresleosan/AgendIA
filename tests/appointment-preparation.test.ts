@@ -26,6 +26,7 @@ const resourceLockPath = `${root}/bookingLocks/2030-01-07_demo-chair`;
 const clientKey = '30bbeabcbc238e41ee05a37c177d91fc2691e547ce46e3a5fb4003d707b438bf';
 const clientLockPath = `${root}/bookingLocks/client_${clientKey}`;
 const expectedAppointment: Appointment = {
+  bookingTimeTerms: { version: 1, policyRevision: 0, cancelCutoffMinutes: 0, rescheduleCutoffMinutes: 0 },
   id: appointmentId, tenantId: 'demo-preparation-business', dateKey: '2030-01-07', startTimeStr: '09:00', endTimeStr: '09:30',
   startAt: 1894024800000, endAt: 1894026600000, reservedUntilAt: 1894027500000,
   type: 'appointment', resourceId: 'demo-chair', serviceId: 'demo-cut', serviceName: 'Corte demo', price: 20000,

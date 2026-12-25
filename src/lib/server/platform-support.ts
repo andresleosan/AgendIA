@@ -39,7 +39,7 @@ export async function appendSupportMessage(actor: SupportActor, id: string, inpu
   if (!input || !workExact(input, ['requestId', 'expectedRevision', 'text']) || !workUuid(input.requestId) || !workInteger(input.expectedRevision) || !supportText(input.text)) throw new HttpError(400, 'Mensaje no válido.');
   const crypto = supportCrypto(), at = supportNow(), requestDigest = crypto.digest('message-request', [id, actor.uid, actor.role, input.requestId]), messageId = crypto.digest('message-id', [id, actor.uid, actor.role, input.requestId]), path = 'platformSupportMessages/' + messageId;
   const requestFingerprint = crypto.digest('message-fingerprint', { requestId: input.requestId, expectedRevision: input.expectedRevision, text: input.text });
-  const content = crypto.encrypt(input.text, path), prepared = actor.role === 'customer' ? await prepareSupportRecipientIdentity(db, at) : null, allocation = allocateSupportNotification(messageId, prepared);
+  const content = crypto.encrypt(input.text, path), prepared = actor.role === 'customer' && process.env.AGENDIA_API_RUNTIME !== 'independent' ? await prepareSupportRecipientIdentity(db, at) : null, allocation = allocateSupportNotification(messageId, prepared);
   const result = await db.runTransaction(async tx => {
     const { row, permissions } = await authorized(actor, id, tx, db, at); await supportMarker(tx, db, crypto);
     const existing = await readSupportRecord(tx, db, path);

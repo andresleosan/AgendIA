@@ -41,7 +41,9 @@ function recordCopy(value: object): DataRecord {
 }
 
 async function privateTransport(command: DataCommand): Promise<DataReadResult | DataCommitResult> {
-  const response = await fetch('http://sarin-data.internal/execute', {
+  const endpoint = process.env.AGENDIA_API_RUNTIME === 'independent'
+    ? 'http://agendia-data.internal/execute' : 'http://sarin-data.internal/execute';
+  const response = await fetch(endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command),
     signal: AbortSignal.timeout(20_000), redirect: 'error', cache: 'no-store',
   });

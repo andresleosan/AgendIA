@@ -20,7 +20,12 @@ function getAdminApp() {
   // Admin SDK automatically accepts unsigned Auth tokens when its emulator
   // environment variable exists. Validate before returning even a cached app.
   const emulator = readAdminEmulatorConfig(process.env);
+  const independent = process.env.AGENDIA_API_RUNTIME === 'independent';
+  const appName = independent ? 'agendia-admin' : 'sarin-admin';
   const projectId = process.env.FIREBASE_ADMIN_PROJECT_ID;
+  if (independent && (projectId !== process.env.AGENDIA_FIREBASE_PROJECT_ID || projectId === 'sarinbotsaas' || emulator)) {
+    throw new Error("Identidad de AgendIA sin configurar.");
+  }
   if (!projectId) throw new Error("Firebase Admin no está configurado.");
   if (!emulator && projectId.startsWith("demo-"))
     throw new Error("El proyecto demo requiere los emuladores locales.");
@@ -53,7 +58,7 @@ function getAdminApp() {
           }
         : null,
   });
-  const existing = getApps().find((app) => app.name === "sarin-admin");
+  const existing = getApps().find((app) => app.name === appName);
   if (existing) {
     if (
       existing.options.projectId !== projectId ||
@@ -65,7 +70,7 @@ function getAdminApp() {
     return existing;
   }
   if (emulator) {
-    const app = initializeApp({ projectId: emulator.projectId }, "sarin-admin");
+    const app = initializeApp({ projectId: emulator.projectId }, appName);
     connections.set(app, fingerprint);
     return app;
   }
@@ -79,7 +84,7 @@ function getAdminApp() {
   }
   const app = initializeApp(
     { projectId, credential },
-    "sarin-admin",
+    appName,
   );
   connections.set(app, fingerprint);
   return app;
@@ -89,6 +94,9 @@ export function getAdminAuth() {
 }
 export function getAdminDb(): Database {
   if (process.env.SARIN_RECOVERY_MODE && process.env.SARIN_RECOVERY_MODE !== 'normal' && process.env.SARIN_DATA_BACKEND !== 'd1') throw new Error('La recuperación requiere evidencia independiente de D1.');
+  if (process.env.AGENDIA_API_RUNTIME === 'independent' && process.env.SARIN_DATA_BACKEND !== 'd1') {
+    throw new Error("AgendIA requiere su propia base D1.");
+  }
   const backend = process.env.SARIN_DATA_BACKEND || "firestore";
   if (backend === "d1") {
     if (process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST)

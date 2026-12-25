@@ -17,4 +17,10 @@ describe('canonical printed booking URL', () => {
     vi.stubEnv('NODE_ENV', 'production'); vi.stubEnv('SARIN_PUBLIC_BOOKING_ORIGIN', 'https://sarinbotsaas.pages.dev');
     expect(getCanonicalBookingUrl('barberia-norte')).toBe('https://sarinbotsaas.pages.dev/b/barberia-norte');
   });
+  it('allows the independent AgendIA domain but not its previews or lookalikes', () => {
+    expect(getCanonicalBookingUrl('barberia-norte', 'https://agendia-app.pages.dev')).toBe('https://agendia-app.pages.dev/b/barberia-norte');
+    for (const origin of ['https://agendia.pages.dev', 'https://agendia-l75.pages.dev', 'https://preview.agendia-app.pages.dev', 'https://agendia-other.pages.dev', 'https://agendia-app.pages.dev:443']) {
+      expect(() => getCanonicalBookingUrl('barberia-norte', origin)).toThrow();
+    }
+  });
 });

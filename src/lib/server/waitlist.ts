@@ -1,4 +1,5 @@
 import 'server-only';
+import { readBookingTimePolicy, mapBookingTimeRulesError } from './booking-time-rules';
 import { readResourceSchedulePolicy } from './resource-schedules';
 import { z } from 'zod';
 import type { ChatActor } from '@/types/chat';
@@ -6,6 +7,7 @@ import type { Appointment, Business } from '@/types/firestore';
 import type { WaitlistJoinInput, WaitlistCancelInput, WaitlistRequestView, WaitlistState, WaitlistSuspensionReason } from '@/types/waitlist';
 import type { Database, Transaction } from '@/lib/storage/types';
 import { bookingSubjectCaseSchema } from '@/lib/booking-subject';
+import { BOOKING_HARD_MAX_HORIZON_DAYS, addColombiaDays, assertBookingTimeTarget, colombiaDateKey } from '@/lib/booking-time-rules';
 import { getAdminDb } from '@/lib/firebase/admin';
 import { getAvailableSlots, toColombiaTimestamp } from '@/lib/sarin/availability';
 import { isSubscriptionAllowed } from '@/lib/sarin/subscription';
@@ -15,6 +17,7 @@ import { clientUidSchema, assertClientCanBook } from './client-policy';
 import { readVerifiedConsentAnchor } from './consent';
 import { readVerifiedBookingSubjectAnchor, bookingSubjectHash } from './booking-subject-consent';
 import { assertBookingIntakePolicy } from './booking-data-policy';
+import { assertBookingAdmission } from './booking-admission';
 import { prepareBookingActionAdmission } from './booking-action-admission';
 import { HttpError } from './http';
 
@@ -96,9 +99,6 @@ async function policyIssue(tx: Transaction, user: ReadPrincipal, business: Busin
   return reason;
 }
 async function appointments(tx: Transaction, current: Awaited<ReturnType<typeof context>>, dateKey: string) {
-  // Never truncate: a storage overflow must fail instead of inventing free slots.
-  // Date ordering keeps the selected document set unchanged and uses the
-  // existing date prefix instead of a parent/path scan over historical visits.
   const docs = await tx.get(current.businessRef.collection('appointments').where('dateKey', '==', dateKey).where('status', '==', 'confirmed').orderBy('dateKey'));
   return docs.docs.map(doc => doc.data() as Appointment);
 }
@@ -115,10 +115,7 @@ async function projectWaitlist(tx: Transaction, user: ReadPrincipal, businessId:
   const businessDoc = await tx.get(current.businessRef);
   if (!businessDoc.exists) return withoutSlots(response(user, businessId, current.record, view(item, 'suspended', null, 'business_unavailable')));
   const business = parseBusiness(businessDoc.data(), businessId);
-  // Validate all evidence before classifying a legitimate suspension. Corruption
-  // in one permission cannot hide behind another permission being inactive.
   const currentPermissions = await permissions(tx, user, business, item.case, db).catch(error => {
-    // This case came from our immutable saved request, not this GET's caller.
     if (error instanceof HttpError && error.code === 'BOOKING_SUBJECT_CONFLICT') throw unavailable();
     throw error;
   }), issue = await policyIssue(tx, user, business, db);
@@ -131,16 +128,16 @@ async function projectWaitlist(tx: Transaction, user: ReadPrincipal, businessId:
   reason ??= issue;
   if (reason) return withoutSlots(response(user, businessId, current.record, view(item, item.expiresAt <= Date.now() ? 'expired' : 'suspended', null, item.expiresAt <= Date.now() ? undefined : reason)));
   const existingAppointments = await appointments(tx, current, item.dateKey);
+  const bookingTimePolicy = await readBookingTimePolicy(tx, business.id, db);
   const resourceSchedulePolicy = await readResourceSchedulePolicy(tx, business.id, db), now = Date.now();
   if (item.expiresAt <= now) return withoutSlots(response(user, businessId, current.record, view(item, 'expired', null)));
   if (!isSubscriptionAllowed(business, now)) return withoutSlots(response(user, businessId, current.record, view(item, 'suspended', null, 'business_unavailable')));
-  const slots = getAvailableSlots({ resourceSchedulePolicy, tenant: business, dateKey: item.dateKey, serviceId: item.serviceId, ...(item.resourceId ? { resourceId: item.resourceId } : {}), existingAppointments, now });
+  const slots = getAvailableSlots({ resourceSchedulePolicy, bookingTimePolicy, bookingTimeMode: 'client_booking', tenant: business, dateKey: item.dateKey, serviceId: item.serviceId, ...(item.resourceId ? { resourceId: item.resourceId } : {}), existingAppointments, now });
   return { state: response(user, businessId, current.record, view(item, slots.some(resource => resource.slots.length) ? 'available' : 'waiting', now)), availability: slots };
 }
 async function projection(tx: Transaction, user: ReadPrincipal, businessId: string, current: Awaited<ReturnType<typeof context>>, db: Database): Promise<WaitlistState> {
   return (await projectWaitlist(tx, user, businessId, current, db)).state;
 }
-/** Owner authority is checked here too; a stored data principal never authorizes a mutation. */
 export async function readOwnerWaitlistProjection(tx: Transaction, owner: ChatActor, businessId: string, recordId: string, db: Database) {
   const businessRef = db.collection('businesses').doc(businessId), businessDoc = await tx.get(businessRef);
   if (!businessDoc.exists) throw new HttpError(404, 'El negocio no existe.');
@@ -161,12 +158,10 @@ function replay(record: WaitlistRecord | null, input: { requestId: string; expec
   if ((record?.revision ?? 0) !== input.expectedRevision) throw changed();
   return false;
 }
-/** Read-only, including availability refresh; no inference, notifications or admission writes. */
 export async function readWaitlist(user: ChatActor, businessId: string, db: Database = getAdminDb()): Promise<WaitlistState> {
   validateScope(user, businessId);
   return db.runTransaction(async tx => projection(tx, user, businessId, await context(tx, user, businessId, db), db));
 }
-/** Read-only projection for an authenticated or stored data principal; grants no mutation authority. */
 export async function readWaitlistProjectionInTransaction(tx: Transaction, user: ReadPrincipal, businessId: string, db: Database) {
   const current = await context(tx, user, businessId, db);
   return { record: current.record, ...await projectWaitlist(tx, user, businessId, current, db) };
@@ -179,7 +174,9 @@ export async function joinWaitlist(user: ChatActor, businessId: string, supplied
     if (current.record?.request && current.record.request.expiresAt > Date.now()) throw new HttpError(409, 'Ya tienes una solicitud en este negocio. Sal de la lista antes de elegir otra.', 'WAITLIST_REQUEST_EXISTS');
     const businessDoc = await tx.get(current.businessRef);
     if (!businessDoc.exists) throw new HttpError(404, 'El negocio no existe.');
-    const business = parseBusiness(businessDoc.data(), businessId), permit = await permissions(tx, user, business, input.case, db);
+    const business = parseBusiness(businessDoc.data(), businessId);
+    await assertBookingAdmission(tx, business, 'waitlist', db);
+    const permit = await permissions(tx, user, business, input.case, db);
     if (!permit.active || !permit.account || !permit.business) throw new HttpError(428, 'Revisa los permisos actuales de tu cuenta, del negocio y de esta reserva.', 'CONSENT_REQUIRED');
     await assertBookingIntakePolicy(tx, businessId, business.sarinConfig.intakeFields, db);
     if (!business.sarinConfig.onboardingCompleted || !business.slug) throw new HttpError(403, 'El negocio todavía no está configurado.');
@@ -188,13 +185,18 @@ export async function joinWaitlist(user: ChatActor, businessId: string, supplied
     const selection = { serviceId: input.serviceId, dateKey: input.dateKey, resourceId: input.resourceId ?? null };
     if (!selectedService(business, selection)) throw new HttpError(400, 'Selecciona un servicio y profesional disponibles.');
     const existingAppointments = await appointments(tx, current, input.dateKey);
-    // The same caller requestId can be reused after a cancellation with a new
-    // revision. Count that new intention while exact replay above stays free.
     const admit = await prepareBookingActionAdmission(tx, db, user.uid, businessId, 'waitlist', operationHash);
-    const now = Date.now(), expiresAt = expiry(input.dateKey);
-    if (input.dateKey < dateAt(now) || input.dateKey > dateAt(now + 366 * DAY) || expiresAt <= now) throw new HttpError(400, 'Elige un día entre hoy y los próximos 366 días.');
+    const bookingTimePolicy = await readBookingTimePolicy(tx, business.id, db);
+    const resourceSchedulePolicy = await readResourceSchedulePolicy(tx, business.id, db);
+    const now = Date.now(), expiresAt = expiry(input.dateKey), todayKey = colombiaDateKey(now);
+    if (input.dateKey < todayKey || input.dateKey > addColombiaDays(todayKey, BOOKING_HARD_MAX_HORIZON_DAYS) || expiresAt <= now) throw new HttpError(400, 'Elige un día entre hoy y los próximos 366 días.');
     if (!isSubscriptionAllowed(business, now)) throw new HttpError(402, 'Las nuevas reservas están en pausa.');
-    const slots = getAvailableSlots({ resourceSchedulePolicy: await readResourceSchedulePolicy(tx, business.id, db), tenant: business, dateKey: input.dateKey, serviceId: input.serviceId, resourceId: input.resourceId, existingAppointments, now });
+    try {
+      assertBookingTimeTarget({ policy: bookingTimePolicy, dateKey: input.dateKey, startAt: expiresAt - 1, now, mode: 'client_booking' });
+    } catch (error) {
+      throw mapBookingTimeRulesError(error);
+    }
+    const slots = getAvailableSlots({ resourceSchedulePolicy, bookingTimePolicy, bookingTimeMode: 'client_booking', tenant: business, dateKey: input.dateKey, serviceId: input.serviceId, resourceId: input.resourceId, existingAppointments, now });
     if (slots.some(resource => resource.slots.length)) throw new HttpError(409, 'Ya hay horarios disponibles. Consulta el calendario para elegir uno.', 'WAITLIST_SLOTS_AVAILABLE');
     const request: SavedRequest = { id: waitlistEntryId(user.uid, businessId, input.requestId), case: input.case, ...selection, createdAt: now, expiresAt,
       anchors: { account: permit.account, business: permit.business, subject: permit.subject, policyRevision: permit.status.capability.revision } };

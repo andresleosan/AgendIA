@@ -61,7 +61,7 @@ export async function readWhatsAppPaymentContext(businessId: string, db: Firesto
 }
 export async function getWhatsAppBusinessStatus(businessId: string, db: Firestore = getAdminDb(), transaction?: Transaction): Promise<{ ready: boolean }> {
   documentIdSchema.parse(businessId);
-  if (!readWhatsAppConfig().enabled) return { ready: false };
+  if (process.env.AGENDIA_API_RUNTIME === 'independent' || !readWhatsAppConfig().enabled) return { ready: false };
   const { ready } = await readWhatsAppPaymentContext(businessId, db, transaction);
   return { ready };
 }

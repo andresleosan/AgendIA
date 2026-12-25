@@ -264,3 +264,26 @@ it('ownWarningForPrototypeIdRemainsVisible', async () => {
   expect(content(root())).toContain('Margen no registrado');
   expect(root().findAllByType('details').filter(node => node.props.className?.startsWith('group '))).toHaveLength(1);
 });
+
+it('shows an in-person appointment without implying a customer, while preserving attendance and cancellation', async () => {
+  const manual = { ...source, createdBy: 'manual_panel' as const };
+  delete manual.client; delete manual.beneficiary; delete manual.representationReview;
+  await list(ready([manual]));
+  expect(content(root())).toContain('Cita presencial sin ficha de cliente');
+  expect(content(root())).not.toMatch(/Registro anterior sin beneficiario|Reservas de esta cuenta|Cliente privado|Cancelar bloqueo/);
+  expect(button('Cancelar cita')).toBeDefined(); expect(root().findByProps({ 'aria-label': 'Resultado de asistencia' })).toBeDefined();
+});
+
+it('keeps day and week reachable by arrow keys without interfering with locked navigation', async () => {
+  await calendar();
+  const focus = vi.fn(), preventDefault = vi.fn();
+  const press = (key: string) => ({ key, preventDefault, currentTarget: { nextElementSibling: { focus }, previousElementSibling: { focus } } });
+  await act(async () => button('Día').props.onKeyDown(press('ArrowRight')));
+  expect(props.onModeChange).toHaveBeenCalledWith('week');
+  expect(focus).toHaveBeenCalledOnce();
+  await act(async () => button('Semana').props.onKeyDown(press('Home')));
+  expect(props.onModeChange).toHaveBeenCalledWith('day');
+  await act(async () => renderer!.update(createElement(OwnerAgendaCalendar, { ...props, busy: true })));
+  await act(async () => button('Día').props.onKeyDown(press('ArrowRight')));
+  expect(props.onModeChange).toHaveBeenCalledTimes(2);
+});

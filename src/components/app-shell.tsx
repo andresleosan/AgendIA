@@ -29,10 +29,12 @@ export function AppShell({
   adminLocation?: AdminLocation;
   businessNavigationPath?: '/dashboard' | '/dashboard/onboarding' | '/dashboard/qr-kit' | '/dashboard/billing';
 }) {
-  const { user, signOut, isSuperadmin } = useAuth();
+  const { user, signOut, isSuperadmin, scope } = useAuth();
   const accountConsent = useAccountConsent();
   const pathname = usePathname();
-  const links = admin ? getAdminNavigationItems() : businessLinks;
+  const links = admin ? getAdminNavigationItems() : user && isSuperadmin && scope === 'agendia'
+    ? [...businessLinks, { id: 'access', label: 'Administrar AgendIA', href: '/admin/agendia' }]
+    : businessLinks;
   const activeId = admin
     ? adminLocation?.module ?? (pathname === "/admin/assistant" ? "attention" : "summary")
     : businessLinks.find(item => item.href === (businessNavigationPath ?? pathname))?.id ?? "";

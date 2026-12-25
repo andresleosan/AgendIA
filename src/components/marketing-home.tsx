@@ -6,7 +6,6 @@ import { AgendiaBrand, BrandCredits } from "./agendia-brand";
 import { MarketingPricing } from "./marketing-pricing";
 import { PAID_TRIAL_APPOINTMENT_LIMIT, PAID_TRIAL_INCLUDED_RESPONSES, PAID_TRIAL_PRICE_COP } from "@/lib/paid-trial";
 import { publicApplicationOrigin } from "@/lib/marketing-links";
-import { sarinWhatsAppUrl } from "@/lib/sarin-contact";
 import "./marketing-home.css";
 
 const steps = [
@@ -20,6 +19,7 @@ const price = (value: number) => value.toLocaleString("es-CO");
 export function MarketingHome({ standalone = false, publicAppUrl }: { standalone?: boolean; publicAppUrl?: string }) {
   const publicOrigin = publicApplicationOrigin(publicAppUrl);
   const accessEnabled = !standalone || Boolean(publicOrigin);
+  const support = standalone ? publicOrigin ? `${publicOrigin}/soporte` : "mailto:alsdevstudio@alsdevstudio.com" : "/soporte";
   const dashboard = standalone ? publicOrigin ? `${publicOrigin}/dashboard` : "#empezar" : "/dashboard";
   const onboarding = standalone ? publicOrigin ? `${publicOrigin}/dashboard/onboarding` : "#planes" : "/dashboard/onboarding";
   return (
@@ -39,7 +39,7 @@ export function MarketingHome({ standalone = false, publicAppUrl }: { standalone
       <main id="main-content">
         <section className="agenda-hero agenda-container" aria-labelledby="agenda-heading">
           <h1 id="agenda-heading">Tus clientes agendan, <span>la IA trabaja</span></h1>
-          <p className="agenda-intro">AgendIA reúne tus reservas y tu agenda.<br className="agenda-desktop-break" /> Sarin Bot consulta tus servicios y horarios, confirma reservas y las organiza en tu agenda.</p>
+          <p className="agenda-intro">Con AgendIA, tus clientes eligen el servicio y la hora.<br className="agenda-desktop-break" /> Cada reserva confirmada aparece en tu agenda.</p>
           <div className="agenda-hero-actions">
             <Link href={onboarding} className="agenda-button">
               {accessEnabled ? `Empezar por $${price(PAID_TRIAL_PRICE_COP)} COP` : "Ver planes y prueba"}<ArrowRight aria-hidden="true" />
@@ -83,7 +83,7 @@ export function MarketingHome({ standalone = false, publicAppUrl }: { standalone
       <footer className="agenda-footer agenda-container">
         <Link href="/" aria-label="AgendIA, inicio"><AgendiaBrand compact /></Link>
         <BrandCredits />
-        <a href={sarinWhatsAppUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="agenda-text-link">Contactar a Sarin Bot por WhatsApp<ArrowUpRight aria-hidden="true" /></a>
+        <a href={support} className="agenda-text-link">Soporte de AgendIA<ArrowRight aria-hidden="true" /></a>
         {accessEnabled && <nav aria-label="Información del servicio" className="flex flex-wrap gap-x-5">
           <Link href={standalone ? `${publicOrigin}/ayuda` : "/ayuda"} className="agenda-text-link">Ayuda</Link>
           <Link href={standalone ? `${publicOrigin}/privacidad` : "/privacidad"} className="agenda-text-link">Privacidad</Link>

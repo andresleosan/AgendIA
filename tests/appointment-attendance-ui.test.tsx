@@ -60,3 +60,119 @@ it.each([
   expect(calls[1][1]?.body).toBe(original[1]?.body);
   expect(saved).toHaveBeenCalledExactlyOnceWith(recorded);
 });
+
+const attendanceId = 'a'.repeat(64), withdrawalId = 'b'.repeat(64);
+const recordedOutcome = (status: 'completed' | 'no_show'): Appointment => ({ ...row, status, attendance: { revision: 1, lastEventId: attendanceId } });
+const withdrawn: Appointment = { ...row, attendance: { revision: 2, lastEventId: withdrawalId } };
+function outcomeEvent(status: 'completed' | 'no_show') {
+  return { schemaVersion: 1, businessId: row.tenantId, appointmentId: row.id, actorUid: 'owner', requestId: 'demo-original-outcome',
+    requestFingerprint: attendanceId, sequence: 1, previousStatus: 'confirmed', status, recordedAt: row.reservedUntilAt,
+    reason: 'initial', legacyPreviousOutcome: false, source: { dateKey: row.dateKey, resourceId: row.resourceId,
+      startAt: row.startAt, endAt: row.endAt, reservedUntilAt: row.reservedUntilAt, rescheduleRevision: 0 } };
+}
+function outcomeHistory(status: 'completed' | 'no_show') {
+  return { appointment: recordedOutcome(status), events: [outcomeEvent(status)], nextBeforeRevision: null };
+}
+const patches = () => vi.mocked(apiFetch).mock.calls.filter(([, init]) => init?.method === 'PATCH');
+function withdrawalReceipt(requestId: string, appointment = withdrawn, replayed = false) {
+  return { appointment, applied: { eventId: withdrawalId, requestId, revision: 2, status: 'confirmed', recordedAt: row.reservedUntilAt }, replayed };
+}
+it.each(['completed', 'no_show'] as const)('withdraws %s only after checking history and reviewing the current revision', async status => {
+  vi.mocked(apiFetch).mockImplementation(async (_path, init) => init?.method
+    ? withdrawalReceipt(JSON.parse(String(init.body)).requestId) : outcomeHistory(status));
+  await mount(recordedOutcome(status));
+  expect(apiFetch).not.toHaveBeenCalled();
+  await click('Corregir resultado');
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  await click('Retirar resultado');
+  expect(patches()).toHaveLength(0);
+  expect(text(tree!.root)).toContain('a Pendiente de registrar');
+  expect(text(tree!.root)).toContain('Revisión 1');
+  expect(text(tree!.root)).toContain('no reabre');
+  const confirm = button('Confirmar retiro').props.onClick;
+  await act(async () => { confirm(); confirm(); });
+  expect(patches()).toHaveLength(1);
+  expect(JSON.parse(String(patches()[0][1]?.body))).toEqual({ requestId: expect.any(String), expectedRevision: 1, expectedRescheduleRevision: 0,
+    expectedStatus: status, status: 'confirmed', correctionReason: 'recording_error' });
+  expect(saved).toHaveBeenCalledExactlyOnceWith(withdrawn);
+  expect(text(tree!.root)).toContain('Resultado retirado');
+  expect(button('Atendida')).toBeDefined();
+  expect(vi.mocked(apiFetch).mock.calls.every(([path]) => path.endsWith('/attendance'))).toBe(true);
+});
+it('does not withdraw unaudited results or permit early withdrawal before the reserved buffer ends', async () => {
+  vi.setSystemTime(row.reservedUntilAt - 1);
+  await mount(recordedOutcome('no_show'));
+  expect(button('Corregir resultado').props.disabled).toBe(true);
+  await click('Corregir resultado');
+  expect(apiFetch).not.toHaveBeenCalled();
+  vi.setSystemTime(row.reservedUntilAt);
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props({ ...row, status: 'no_show' }))));
+  await click('Corregir resultado');
+  expect(button('Retirar resultado')).toBeUndefined();
+  expect(apiFetch).not.toHaveBeenCalled();
+});
+it.each(['missing', 'wrong-status', 'changed-event'] as const)('blocks withdrawal without a matching history head (%s)', async failure => {
+  const history = outcomeHistory('completed');
+  if (failure === 'missing') history.events = [];
+  if (failure === 'wrong-status') history.events = [outcomeEvent('no_show')];
+  if (failure === 'changed-event') history.appointment.attendance!.lastEventId = 'f'.repeat(64);
+  vi.mocked(apiFetch).mockResolvedValue(history);
+  await mount(recordedOutcome('completed'));
+  await click('Corregir resultado');
+  expect(button('Retirar resultado')?.props.disabled ?? true).toBe(true);
+  expect(patches()).toHaveLength(0);
+});
+it('rejects a retained withdrawal confirmation when a newer correction wins', async () => {
+  vi.mocked(apiFetch).mockResolvedValue(outcomeHistory('completed'));
+  await mount(recordedOutcome('completed'));
+  await click('Corregir resultado'); await click('Retirar resultado');
+  const retained = button('Confirmar retiro').props.onClick;
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props({ ...withdrawn, status: 'no_show' }))));
+  await act(async () => retained());
+  expect(button('Confirmar retiro')).toBeUndefined();
+  expect(patches()).toHaveLength(0);
+});
+it('recovers a lost withdrawal with the original body and distinguishes a later cancellation', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(outcomeHistory('completed')).mockRejectedValueOnce(new Error('lost'));
+  await mount(recordedOutcome('completed'));
+  await click('Corregir resultado'); await click('Retirar resultado'); await click('Confirmar retiro');
+  const original = patches()[0][1]!.body, requestId = JSON.parse(String(original)).requestId;
+  const cancelled: Appointment = { ...withdrawn, status: 'cancelled_by_owner' };
+  const first = outcomeEvent('completed');
+  vi.mocked(apiFetch).mockResolvedValueOnce({ appointment: cancelled, events: [{ ...first, sequence: 2, requestId, previousStatus: 'completed', status: 'confirmed', reason: 'recording_error' }, first], nextBeforeRevision: null });
+  await openHistory();
+  expect(text(tree!.root)).toContain('De Atendida a Pendiente de registrar');
+  expect(saved).not.toHaveBeenCalled();
+  vi.mocked(apiFetch).mockResolvedValueOnce(withdrawalReceipt(requestId, cancelled, true));
+  await click('Reintentar comprobación');
+  expect(patches()).toHaveLength(2);
+  expect(patches()[1][1]?.body).toBe(original);
+  expect(saved).toHaveBeenCalledExactlyOnceWith(cancelled);
+  expect(text(tree!.root)).toContain('Resultado retirado');
+  expect(text(tree!.root)).toContain('Estado actual: Cancelada');
+  expect(button('Atendida')).toBeUndefined();
+});
+it('never restores a past appointment over a later owner cancellation when a withdrawal reply arrives late', async () => {
+  let finish!: (value: unknown) => void;
+  vi.mocked(apiFetch).mockResolvedValueOnce(outcomeHistory('no_show')).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount(recordedOutcome('no_show'));
+  await click('Corregir resultado'); await click('Retirar resultado'); await click('Confirmar retiro');
+  const requestId = JSON.parse(String(patches()[0][1]?.body)).requestId;
+  const cancelled: Appointment = { ...withdrawn, status: 'cancelled_by_owner' };
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props(cancelled))));
+  await act(async () => finish(withdrawalReceipt(requestId)));
+  expect(saved).toHaveBeenCalledExactlyOnceWith(cancelled);
+  expect(text(tree!.root)).toContain('Estado actual: Cancelada');
+  expect(button('Atendida')).toBeUndefined();
+});
+it('ignores a late history page after another owner correction and refuses the prior revision', async () => {
+  let finish!: (value: unknown) => void;
+  vi.mocked(apiFetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await mount(recordedOutcome('completed'));
+  await click('Corregir resultado');
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props({ ...withdrawn, status: 'no_show' }))));
+  await act(async () => finish(outcomeHistory('completed')));
+  expect(button('Retirar resultado')).toBeUndefined();
+  expect(button('Comprobar historial')).toBeDefined();
+  expect(patches()).toHaveLength(0);
+});

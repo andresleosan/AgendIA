@@ -252,6 +252,10 @@ describe('authorized closed business chat', () => {
     vi.setSystemTime(now + 16 * 60000);
     const replay = await (await POST(request({ ...body, messages: [{ role: 'user', content: 'Sí, confirma' }] }))).json();
     expect(replay.proposal.id).toBe(first.proposal.id); expect(state.complete).toHaveBeenCalledTimes(1);
+    expect(replay.proposal.expiresAt).toBe(first.proposal.expiresAt);
+    expect(replay.reply).toContain('venció');
+    expect(replay.proposal).not.toHaveProperty('bookingTimeBinding');
+    expect([...memory.rows.keys()].some(path => path.includes('/appointments/'))).toBe(false);
   });
   it('replays memory, rejects altered IDs, and never re-infers durable completed plain turns after cache expiry', async () => {
     state.complete.mockResolvedValue(interpretation());

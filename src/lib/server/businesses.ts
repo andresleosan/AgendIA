@@ -1,5 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { ChatActor } from '@/types/chat';
 import type { Database as Firestore } from '@/lib/storage/types';
 import type { Business, PublicBusiness, PublicBusinessProfile } from '@/types/firestore';
@@ -11,6 +12,7 @@ import { normalizeBusinessSocialLinks, type BusinessSocialLink } from '@/lib/bus
 import { assertConsent } from './consent';
 import { assertBookingIntakePolicy } from './booking-data-policy';
 import { preserveServiceCatalogMetadata, serviceCatalogMetadata } from '@/lib/service-catalog';
+import { serviceCatalogSchema, type ServiceCatalog } from '@/lib/service-archive';
 import { businessLocationSchema, normalizeBusinessLocation } from '@/lib/business-location';
 
 export const businessIdForOwner = (uid: string) => `b_${createHash('sha256').update(uid).digest('hex').slice(0, 32)}`;
@@ -86,6 +88,26 @@ export function assertOwner(business: Business, uid: string): void {
   if (business.ownerUid !== uid) throw new HttpError(403, 'Esta operación es exclusiva del dueño del negocio.');
 }
 
+/** Account revocation does not disable legacy reads or receipt recovery. Keep the private
+ * catalog available only through its consent-checked endpoint, never in those responses. */
+export function businessWithoutArchive(business: Business | null) {
+  if (!business) return null;
+  const { archivedServices: _archive, catalogRevision: _revision, ...view } = business;
+  return view;
+}
+
+export function privateCatalog(business: Business): ServiceCatalog {
+  const catalog = {
+    businessId: business.id, services: business.services,
+    archivedServices: business.archivedServices === undefined ? [] : business.archivedServices,
+    revision: business.catalogRevision === undefined ? 0 : business.catalogRevision,
+  };
+  if (!serviceCatalogSchema.safeParse(catalog).success) {
+    throw new HttpError(503, 'No pudimos verificar el catálogo.', 'CATALOG_UNVERIFIABLE');
+  }
+  return catalog;
+}
+
 export async function createBusiness(user: ChatActor, config: BusinessConfig, db: Firestore = getAdminDb()): Promise<Business> {
   const id = businessIdForOwner(user.uid);
   const reference = db.collection('businesses').doc(id);
@@ -97,11 +119,27 @@ export async function createBusiness(user: ChatActor, config: BusinessConfig, db
     const business = existing.data() as Business;
     assertOwner(business, user.uid);
     await assertConsent(user.uid, 'account', undefined, db, transaction);
-    await assertBookingIntakePolicy(transaction, id, config.intakeFields, db);
+    await assertBookingIntakePolicy(transaction, id, config.intakeFields, db, business.sarinConfig?.intakeFields);
     if (!isSubscriptionAllowed(business)) throw new HttpError(402, 'Activa un plan para configurar tu negocio.', 'PAYMENT_REQUIRED');
     if (business.slug && business.slug !== config.slug) throw new HttpError(409, 'El enlace del negocio es permanente para conservar tu código QR.');
     if (!business.slug && slug.exists) throw new HttpError(409, 'Este enlace ya está ocupado. Escoge otro slug.');
+    // A stale form or an assistant draft cannot act as an implicit restoration.
+    if (business.archivedServices !== undefined) {
+      const { archivedServices } = privateCatalog(business);
+      const archived = new Set(archivedServices.map(service => service.id));
+      if (config.services.some(service => archived.has(service.id))) {
+        throw new HttpError(409, 'Hay un servicio archivado. Actualiza la configuración antes de guardar.', 'SERVICE_ARCHIVED');
+      }
+      const retained = new Set(config.resources.map(resource => resource.id));
+      if (archivedServices.some(service => service.resourceIds.some(id => !retained.has(id)))) {
+        throw new HttpError(409, 'Un servicio archivado usa esa persona o estación. Puedes desactivarla o restaurar el servicio y cambiar su asignación antes de eliminarla.', 'ARCHIVED_RESOURCE');
+      }
+    }
     const updated: Business = { ...business, slug: config.slug, name: config.name, category: config.category, phoneWhatsApp: config.phoneWhatsApp, ...(config.socialLinks !== undefined ? { socialLinks: normalizeBusinessSocialLinks(config.socialLinks) } : {}), sarinConfig: { onboardingCompleted: true, tone: config.tone, customRules: config.customRules, intakeFields: config.intakeFields }, resources: config.resources, services: preserveServiceCatalogMetadata(config.services, business.services), weeklySchedule: config.weeklySchedule };
+    if (business.slug && (!isDeepStrictEqual(updated.services, business.services) || !isDeepStrictEqual(updated.resources, business.resources))) {
+      updated.catalogRevision = (business.catalogRevision ?? 0) + 1;
+      if (!Number.isSafeInteger(updated.catalogRevision)) throw new HttpError(503, 'No pudimos verificar la revisión del catálogo.', 'CATALOG_UNVERIFIABLE');
+    }
     // Omission by older clients and assistant drafts preserves the saved value.
     // Explicit null is the only request that removes the optional JSON field.
     if (config.location === null) delete updated.location;

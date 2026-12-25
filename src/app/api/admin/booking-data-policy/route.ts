@@ -14,7 +14,8 @@ export async function GET(request: Request) {
     await requireSuperadmin(request); const query = new URL(request.url).searchParams;
     if ([...query.keys()].some(key => key !== 'businessId') || query.getAll('businessId').length !== 1) throw new HttpError(400, 'Consulta inválida.');
     const id = documentIdSchema.parse(query.get('businessId')); await getBusiness(id);
-    return NextResponse.json(await readBookingDataPolicy(id), { headers });
+    const result = await readBookingDataPolicy(id);
+    return NextResponse.json(process.env.AGENDIA_API_RUNTIME === 'independent' ? { scope: 'agendia', capability: result.capability } : result, { headers });
   } catch (error) { return apiError(error); }
 }
 export async function PATCH(request: Request) {
@@ -24,8 +25,11 @@ export async function PATCH(request: Request) {
     if (BOOKING_ADMISSION_RELEASE === 'enforce') {
       const input = await readJson(request, adminBookingPolicyInputSchema, 4096);
       const result = await executeAdminBookingPolicy(user, input);
-      return NextResponse.json(result, { status: result.outcome === 'pending' ? 202 : 200, headers });
+      const { outcome, capability, operation } = result;
+      const payload = process.env.AGENDIA_API_RUNTIME === 'independent' ? { scope: 'agendia', outcome, capability, operation } : result;
+      return NextResponse.json(payload, { status: result.outcome === 'pending' ? 202 : 200, headers });
     }
+    if (process.env.AGENDIA_API_RUNTIME === 'independent') throw new HttpError(503, 'Política no disponible.');
     const input = await readJson(request, bookingDataPolicyInputSchema, 8192), policy = await saveBookingDataPolicy(user, input);
     return NextResponse.json({ policy, capability: { configured: true, revision: policy.revision, dataMode: policy.dataMode, representedMinorsEnabled: policy.representedMinorsEnabled } }, { headers });
   } catch (error) { return apiError(error); }

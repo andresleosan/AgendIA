@@ -12,6 +12,13 @@ import { isPlatformWhatsAppStoredLinkControl, isPlatformWhatsAppLinkKeyMarker } 
 import { bookingBeneficiarySchema, bookingSubjectCaseSchema } from '../../src/lib/booking-subject.ts';
 import { factualFaqStateSchema, factualFaqAppliedSchema } from '../../src/lib/business-factual-faq.ts';
 import { businessLocationSchema } from '../../src/lib/business-location.ts';
+import { operationalSignalsStateSchema, operationalSignalsWorkerSchema } from '../../shared/operational-signals.ts';
+import {
+  externalReminderSettingsRecordSchema,
+  externalReminderPreferenceRecordSchema,
+  externalReminderJobSchema,
+  externalReminderControlRecordSchema,
+} from '../../shared/external-appointment-reminders.ts';
 
 /** @returns {never} */
 const fail = () => { throw new Error('D1_BACKUP_UNCLASSIFIED'); };
@@ -35,10 +42,21 @@ const trial = o({ ...counts('activatedAt appointmentLimit appointmentsUsed'), ..
 const subscription = o({ status: s, trialEndsAt: n, currentPeriodEndsAt: n, ...optional({ graceEndsAt: n, graceGrantedAt: n, lastPaymentId: s, paidTrial: trial }) });
 const business = o({ ...strings('id slug name category phoneWhatsApp timezone'), ...optional(strings('ownerUid ownerEmail')), createdAt: n.optional(),
   socialLinks: z.array(o({ platform: s, url: s })).optional(), location: location.nullable().optional(), logo: logo.optional(), subscription,
-  sarinConfig: o({ onboardingCompleted: b, tone: s, customRules: s, intakeFields: z.array(o({ key: s, label: s, required: b })) }), resources: z.array(resource), services: z.array(service), weeklySchedule: week });
+  sarinConfig: o({ onboardingCompleted: b, tone: s, customRules: s, intakeFields: z.array(o({ key: s, label: s, required: b })) }), resources: z.array(resource), services: z.array(service), archivedServices: z.array(service).optional(), catalogRevision: n.optional(), weeklySchedule: week });
 const attendance = o({ revision: n, lastEventId: s });
+const bookingTimeRevision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1);
+const literalNumbers = values => z.union(values.map(value => z.literal(value)));
+const bookingMinAdvanceMinutes = literalNumbers([0, 30, 60, 120, 240, 720, 1440, 2880]);
+const bookingMaxHorizonDays = literalNumbers([7, 14, 30, 60, 90, 180, 366]);
+const bookingCutoffMinutes = literalNumbers([0, 60, 120, 240, 720, 1440, 2880, 10080]);
+const bookingTimeRules = o({ minAdvanceMinutes: bookingMinAdvanceMinutes, maxHorizonDays: bookingMaxHorizonDays, rescheduleCutoffMinutes: bookingCutoffMinutes, cancelCutoffMinutes: bookingCutoffMinutes });
+const bookingTimeBinding = o({ version: v, policyRevision: bookingTimeRevision, policyFingerprint: h });
+const appointmentTimeTerms = o({ version: v, policyRevision: bookingTimeRevision, rescheduleCutoffMinutes: bookingCutoffMinutes, cancelCutoffMinutes: bookingCutoffMinutes });
 const appointment = o({ ...strings('id tenantId dateKey startTimeStr endTimeStr resourceId'), type: z.enum(['appointment', 'manual_block']), status: z.enum(['confirmed', 'cancelled_by_client', 'cancelled_by_owner', 'completed', 'no_show']), createdBy: z.enum(['sarin_client', 'sarin_owner', 'manual_panel']), ...counts('startAt endAt reservedUntilAt createdAt'),
   ...optional({ serviceId: s, serviceName: s, price: money, rescheduleRevision: n, lastRescheduleProposalId: s, rescheduledAt: n, attendance,
+    bookingTimeTerms: appointmentTimeTerms,
+    visit: o({ state: z.enum(['confirmed', 'arrived']), revision: n.positive(), recordedAt: n.positive(), rescheduleRevision: n })
+      .refine(value => value.revision === (value.state === 'confirmed' ? 1 : 2)),
     beneficiary: bookingBeneficiarySchema, subjectAuthorization: o({ receiptId: s, bookingRequestId: s, policyRevision: n }),
     representationReview: o({ revision: n, status: z.enum(['declared', 'reviewed', 'needs_contact']), reviewedAt: n.nullable(), reviewedBy: s.nullable() }),
     client: o({ uid: s, name: s, email: s, phone: s.optional(), intakeAnswers: z.record(s, s), hasNoShowHistory: b.optional() }), motivo: s }) });
@@ -70,14 +88,14 @@ const requestAnchors = o({ account: anchor, business: anchor, subject: anchor.nu
 const waitRequest = o({ ...strings('id serviceId dateKey'), case: subjectCase, resourceId: s.nullable(), createdAt: n, expiresAt: n, anchors: requestAnchors });
 const intakeFields = z.array(o({ key: s, label: s, required: b }));
 const offerTarget = o({ ...strings('serviceId serviceName resourceId resourceName dateKey startTimeStr endTimeStr'), ...counts('startAt endAt reservedUntilAt durationMinutes bufferMinutes priceCOP'), intakeFields });
-const offerProposal = o({ id: s, requestId: s, createdAt: n, expiresAt: n, subjectCase, catalogFingerprint: h, resourceScheduleFingerprint: h, policyRevision: n });
+const offerProposal = o({ id: s, requestId: s, createdAt: n, expiresAt: n, subjectCase, catalogFingerprint: h, resourceScheduleFingerprint: h, policyRevision: n, timingFingerprint: h.optional() });
 const offerBooking = o({ ...strings('appointmentId proposalId entryId'), ...counts('previousWaitlistRevision resolvedWaitlistRevision confirmedAt'), source: o({ ...strings('dateKey resourceId serviceId'), ...counts('startAt endAt reservedUntilAt') }) });
-const offerRecord = o({ version: v, ...strings('id businessId waitlistRecordId entryId clientUid ownerActorUid requestId dateKey'), ...counts('waitlistRevision headRevisionAtCreation createdAt expiresAt policyRevision'), commandFingerprint: h, requestFingerprint: h, catalogFingerprint: h, resourceScheduleFingerprint: h,
+const offerRecord = o({ version: v, ...strings('id businessId waitlistRecordId entryId clientUid ownerActorUid requestId dateKey'), ...counts('waitlistRevision headRevisionAtCreation createdAt expiresAt policyRevision'), commandFingerprint: h, requestFingerprint: h, catalogFingerprint: h, resourceScheduleFingerprint: h, timingFingerprint: h.optional(),
   target: offerTarget, catalog: o({ service, resource, intakeFields }), proposal: offerProposal.nullable(), state: z.enum(['offered', 'withdrawn', 'declined', 'expired', 'booked']), closedAt: n.nullable(), closedReason: z.enum(['withdrawn', 'declined', 'expired', 'booked']).nullable(), closedByUid: s.nullable(), booking: offerBooking.nullable() });
 const rescheduleMetadata = o({ appointmentId: s, sourceRevision: n, sourceFingerprint: h, requestId: s, source: o({ ...strings('dateKey startTimeStr endTimeStr resourceId'), resourceName: s.optional(), priceCOP: money.optional() }), targetServiceId: s, targetResourceId: s });
 
-export const BACKUP_CLASSIFIED_ROOTS = ['platformWhatsAppSpending', 'platformSupportConversations', 'platformSupportMessages', 'adminPaymentActions', 'users', 'businesses', 'businessMemberships', 'businessSlugs', 'publicBusinesses', 'paymentReceipts', 'paymentImages', 'platformSettings', 'serverSettings', 'invitations', 'businessLogos', 'chatStates', 'bookingProposals', 'responseQuotaScopes', 'responseQuotaTurns', 'responseQuotaReceipts', 'aiBudgetCalls', 'aiBudgetPeriods', 'aiUsageCalls', 'aiUsageMonths', 'aiUsageMeta', 'whatsappNumbers', 'whatsappBusinesses', 'whatsappInbox', 'whatsappOutbox', 'whatsappConversations', 'whatsappMessageIds', 'whatsappUsage', 'platformWhatsAppEvents', 'platformWhatsAppConversations', 'platformWhatsAppLinks', 'platformWhatsAppLinkChallenges', 'platformWhatsAppJobs', 'platformWhatsAppOutbox', 'platformWhatsAppBudgetCalls', 'platformWhatsAppBudgetPeriods'];
-export const BACKUP_CLASSIFIED_CHILDREN = { businesses: ['appointments', 'attendanceEvents', 'ownerRescheduleProposals', 'bookingLocks', 'clientPolicies', 'reminderPreferences', 'reminderReceipts', 'waitlistRequests', 'waitlistOwnerReviews', 'waitlistOfferHeads', 'waitlistOffers', 'resourceSchedulePolicies', 'resourceScheduleOperations', 'factualFaq', 'factualFaqOperations', 'teamAccessEvents'], responseQuotaScopes: ['periods'], responseQuotaTurns: ['reviews'], aiUsageMonths: ['businesses'], whatsappUsage: ['businesses'] };
+export const BACKUP_CLASSIFIED_ROOTS = ['platformWhatsAppSpending', 'platformSupportConversations', 'platformSupportMessages', 'adminPaymentActions', 'users', 'businesses', 'businessMemberships', 'businessSlugs', 'publicBusinesses', 'paymentReceipts', 'paymentImages', 'platformSettings', 'serverSettings', 'invitations', 'businessLogos', 'chatStates', 'bookingProposals', 'responseQuotaScopes', 'responseQuotaTurns', 'responseQuotaReceipts', 'aiBudgetCalls', 'aiBudgetPeriods', 'aiUsageCalls', 'aiUsageMonths', 'aiUsageMeta', 'whatsappNumbers', 'whatsappBusinesses', 'whatsappInbox', 'whatsappOutbox', 'whatsappConversations', 'whatsappMessageIds', 'whatsappUsage', 'platformWhatsAppEvents', 'platformWhatsAppConversations', 'platformWhatsAppLinks', 'platformWhatsAppLinkChallenges', 'platformWhatsAppJobs', 'platformWhatsAppOutbox', 'platformWhatsAppBudgetCalls', 'platformWhatsAppBudgetPeriods', 'externalReminderJobs', 'externalReminderControl'];
+export const BACKUP_CLASSIFIED_CHILDREN = { businesses: ['appointments', 'attendanceEvents', 'cancellationEvents', 'inboxThreads', 'inboxMessages', 'inboxOperations', 'manualAppointmentOperations', 'catalogOperations', 'ownerRescheduleProposals', 'bookingLocks', 'clientPolicies', 'reminderPreferences', 'reminderReceipts', 'externalReminderSettings', 'externalReminderPreferences', 'waitlistRequests', 'waitlistOwnerReviews', 'waitlistOfferHeads', 'waitlistOffers', 'resourceSchedulePolicies', 'resourceScheduleOperations', 'factualFaq', 'factualFaqOperations', 'teamAccessEvents', 'bookingTimePolicies', 'bookingTimePolicyOperations'], responseQuotaScopes: ['periods'], responseQuotaTurns: ['reviews'], aiUsageMonths: ['businesses'], whatsappUsage: ['businesses'] };
 
 function serverSchema(id, data) {
   if (id === 'bookingAdmissionProtocol') return bookingAdmissionProtocolSchema;
@@ -87,6 +105,8 @@ function serverSchema(id, data) {
   if (/^booking_policy_operation_[a-f0-9]{64}$/.test(id)) return value => bookingPolicyOperationSchema.safeParse(value).success && id === `booking_policy_operation_${digest([value.businessId, value.actorUid, value.requestId])}`;
   if (id === 'responseQuotaProtocol') return quotaProtocolSchema;
   if (id === 'responseQuotaRecoveryCursor') return quotaCursor;
+  if (id === 'operationalSignals') return operationalSignalsStateSchema;
+  if (id === 'operationalSignalsWorker') return operationalSignalsWorkerSchema;
   if (id === 'ai') return o({ provider: z.enum(['ollama', 'deepseek', 'gemini']), updatedAt: n });
   if (id === 'platform_whatsapp') return isPlatformWhatsAppConnectionRecord;
   if (id === 'platform_whatsapp_budget') return o({ version: n, ...counts('dayMicros monthMicros updatedAt'), updatedBy: s });
@@ -123,15 +143,32 @@ function childSchema(root, child) {
     case 'teamAccessEvents': return teamEvent;
     case 'resourceSchedulePolicies': return schedulePolicy;
     case 'resourceScheduleOperations': return o({ version: v, businessId: s, actorUid: s, requestId: s, operationHash: h, resultRevision: n, appliedAt: n });
+    case 'bookingTimePolicies': return o({ version: v, businessId: s, revision: bookingTimeRevision, rules: bookingTimeRules, updatedAt: n });
+    case 'bookingTimePolicyOperations': return o({ version: v, businessId: s, actorUid: s, requestId: s, commandFingerprint: h, appliedRevision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1), appliedAt: n });
     case 'factualFaq': return factualFaqStateSchema;
     case 'factualFaqOperations': return o({ version: v, businessId: s, actorUid: s, requestId: s, commandFingerprint: h, applied: factualFaqAppliedSchema });
     case 'bookingLocks': return o({ version: n, updatedAt: n });
+    case 'catalogOperations': return o({
+      version: v, ...strings('businessId actorUid requestId serviceId'), action: z.enum(['archive', 'restore']),
+      expectedRevision: n, appliedRevision: n.positive(), recordedAt: n.positive(),
+    }).refine(op => op.appliedRevision === op.expectedRevision + 1);
+    case 'manualAppointmentOperations': return o({
+      version: v, ...strings('businessId appointmentId actorUid requestId serviceId resourceId dateKey startTimeStr'),
+      reviewed: z.literal(true), reviewKey: h, recordedAt: n.positive(),
+    });
+    case 'cancellationEvents': return o({
+      version: v, ...strings('businessId appointmentId actorUid requestId'), reviewed: z.literal(true),
+      reason: z.enum(['client_requested', 'business_unavailable', 'booking_error']),
+      expectedStartAt: n.positive(), expectedRescheduleRevision: n, expectedAttendanceRevision: n, recordedAt: n.positive(),
+    });
     case 'attendanceEvents': return o({ schemaVersion: v, ...strings('businessId appointmentId actorUid requestId previousStatus status'), requestFingerprint: h, ...counts('sequence recordedAt'), reason: z.enum(['initial', 'recording_error']), legacyPreviousOutcome: b, source: clientSource });
     case 'reminderPreferences': return o({ version: v, ownerUid: s, businessId: s, revision: n, enabled: b, offsetMinutes: n, updatedAt: n, anchors: o({ account: anchor, business: anchor }).nullable() });
     case 'reminderReceipts': return o({ version: v, ...strings('ownerUid businessId appointmentId'), ...counts('seenAt sourceRevision sourceStartAt offsetMinutes') });
+    case 'externalReminderSettings': return externalReminderSettingsRecordSchema;
+    case 'externalReminderPreferences': return externalReminderPreferenceRecordSchema;
     case 'waitlistRequests': return o({ version: v, ownerUid: s, businessId: s, revision: n, updatedAt: n, request: waitRequest.nullable(), lastOperation: o({ requestId: s, operationHash: h, appliedRevision: n }) });
     case 'waitlistOwnerReviews': return o({ version: z.union([v, z.literal(2)]), ...strings('businessId waitlistRecordId entryId actorUid'), waitlistRevision: n.optional(), revision: n, reviewed: b, updatedAt: n, lastOperation: o({ requestId: s, operationHash: h, appliedRevision: n }) });
-    case 'ownerRescheduleProposals': return o({ version: v, ...strings('id businessId appointmentId requestId actorUid state'), sourceRevision: n, sourceFingerprint: h, commandFingerprint: h, catalogFingerprint: h, resourceScheduleFingerprint: h, createdAt: n, expiresAt: n,
+    case 'ownerRescheduleProposals': return o({ version: v, bookingTimeBinding: bookingTimeBinding.optional(), ...strings('id businessId appointmentId requestId actorUid state'), sourceRevision: n, sourceFingerprint: h, commandFingerprint: h, catalogFingerprint: h, resourceScheduleFingerprint: h, createdAt: n, expiresAt: n,
       source: o({ ...strings('dateKey startTimeStr endTimeStr resourceId resourceName'), ...counts('startAt endAt reservedUntilAt'), priceCOP: n.nullable() }), target: o({ ...strings('dateKey startTimeStr endTimeStr resourceId resourceName serviceId serviceName'), ...counts('startAt endAt reservedUntilAt durationMinutes bufferMinutes priceCOP') }), result: rescheduleResult.nullable(), closedAt: n.optional(), closedReason: z.literal('expired').optional() });
     case 'waitlistOfferHeads': return o({ version: v, businessId: s, waitlistRecordId: s, entryId: s, revision: n, currentOfferId: s });
     case 'waitlistOffers': return offerRecord;
@@ -142,7 +179,8 @@ function childSchema(root, child) {
 function rootSchema(root, id, data) {
   switch (root) {
     case 'users': return o({ uid: s, createdAt: n, ...optional({ email: s, displayName: s, photoURL: s, role: z.enum(['superadmin', 'user']), isSuperadmin: b, ownedTenantId: s, visitedTenants: z.array(s) }) });
-    case 'businesses': case 'publicBusinesses': return business;
+    case 'businesses': return business;
+    case 'publicBusinesses': return business.omit({ archivedServices: true, catalogRevision: true });
     case 'businessMemberships': return teamMember;
     case 'businessSlugs': return o({ businessId: s, ownerUid: s });
     case 'serverSettings': return serverSchema(id, data);
@@ -167,23 +205,25 @@ function rootSchema(root, id, data) {
     case 'whatsappBusinesses': return o({ phoneNumberId: s });
     case 'whatsappMessageIds': return o({ expiresAt: n, outboxId: s.optional() });
     case 'whatsappConversations': return o({ ...whatsappCommon, mode: z.enum(['bot', 'human', 'review']), revision: n, updatedAt: n, lastInboundAt: n.nullable(), lastHumanAt: n.nullable(), controlChangedAt: n, content: cipher.nullable().optional(), contactContent: cipher.nullable().optional(), controlEvents: z.array(o({ mode: z.enum(['bot', 'human', 'review']), actorUid: s.nullable(), source: z.enum(['admin', 'business_app', 'system']), at: n })).optional() });
-    case 'whatsappInbox': case 'whatsappOutbox': return o({ ...whatsappCommon, ...strings('conversationId state'), ...counts('windowEndsAt nextAttemptAt'), ...optional({ createdAt: n, receivedAt: n, conversationRevision: n, content: cipher.nullable(), attempts: n, leaseId: s, reservation: quotaReservationSchema, sent: b, delivered: b, read: b, failed: b, metaMessageId: s, errorCode: n, pricing: o({ type: s, category: s }) }) });
+    case 'whatsappInbox': case 'whatsappOutbox': return o({ ...whatsappCommon, ...strings('conversationId state'), ...counts('windowEndsAt nextAttemptAt'), ...optional({ createdAt: n, receivedAt: n, conversationRevision: n, content: cipher.nullable(), attempts: n, leaseId: s, policyRevision: n, reservation: quotaReservationSchema, sent: b, delivered: b, read: b, failed: b, metaMessageId: s, errorCode: n, pricing: o({ type: s, category: s }) }) });
     case 'paymentImages': return o({ ownerUid: s, createdAt: n.optional(), expiresAt: n.optional() });
     case 'businessLogos': return o({ businessId: s, ownerUid: s, sha256: h, createdAt: n });
     case 'paymentReceipts': return o({ ...strings('id tenantId tenantName ownerUid ownerEmail bankSelected status'), amountCOP: n, submittedAt: n, ...optional({ kind: s, appointmentAllowance: n, responseAllowance: n, quotaPeriodId: s, planId: s, periodDays: n, reviewedAt: n, reviewedBy: s, rejectionReason: s, receiptImageUrl: s, expiresAt: n, requestId: s }) });
     case 'invitations': return o({ ...strings('id codeHash maskedCode recipientEmail createdBy createFingerprint state'), ...counts('createdAt expiresAt expiresInDays version'), redemption: o({ ...strings('uid email businessId requestId trialPeriodId'), at: n }).optional(), codeRevocation: o({ at: n, by: s, reason: s }).optional(), access: o({ state: s, at: n, by: s, reason: s }).optional() });
     case 'platformSettings': return id === 'platform_support_recipient' ? isSupportRecipient : id === 'main' ? o({ companyName: s, ...counts('weeklyPriceCOP fortnightlyPriceCOP monthlyPriceCOP whatsappPriceCOP responsePackPriceCOP graceHoursOnUpload'), bankAccounts: z.array(o({ ...strings('id bankName accountType accountNumber holderName'), holderDoc: s.optional() })), tunnelStatus: o({ isOnline: b, lastPingAt: n }) }) : null;
-    case 'bookingProposals': return id.startsWith('request_') ? o({ ...strings('proposalId actorUid businessId'), selection, reschedule: rescheduleMetadata.optional() }) : o({ version: z.union([v, z.literal(2)]), ...strings('id businessId actorUid'), selection, service, resource, intakeFields, createdAt: n, expiresAt: n, appointmentId: s.nullable(), ...optional({ subjectCase, beneficiaryHash: h, policyRevision: n, authorization: proof.nullable(), closedAt: n, reschedule: rescheduleMetadata, rescheduleResult }) });
+    case 'bookingProposals': return id.startsWith('request_') ? o({ ...strings('proposalId actorUid businessId'), selection, reschedule: rescheduleMetadata.optional() }) : o({ version: z.union([v, z.literal(2)]), ...strings('id businessId actorUid'), selection, service, resource, intakeFields, createdAt: n, expiresAt: n, appointmentId: s.nullable(), ...optional({ bookingTimeBinding, subjectCase, beneficiaryHash: h, policyRevision: n, authorization: proof.nullable(), closedAt: n, reschedule: rescheduleMetadata, rescheduleResult }) });
+    case 'externalReminderJobs': return externalReminderJobSchema;
+    case 'externalReminderControl': return externalReminderControlRecordSchema;
     default: return null;
   }
 }
 
 // effectToken is a settlement/idempotency fence, retained as evidence; restored jobs remain non-executable controls.
-const scrubbedKeys = new Set(['content', 'contactContent', 'intakeAnswers', 'knownIntakeData', 'reason', 'motivo', 'rejectionReason', 'evidence', 'secretHash', 'maskedCode', 'codeHash', 'receiptImageUrl', 'leaseId', 'leaseToken', 'sendToken', 'audioToken', 'generationToken', 'audioLeaseToken', 'generationLeaseToken']);
+const scrubbedKeys = new Set(['content', 'contactContent', 'encryptedPayload', 'intakeAnswers', 'knownIntakeData', 'reason', 'motivo', 'rejectionReason', 'evidence', 'secretHash', 'maskedCode', 'codeHash', 'receiptImageUrl', 'leaseId', 'leaseToken', 'sendToken', 'audioToken', 'generationToken', 'audioLeaseToken', 'generationLeaseToken']);
 const codedReasons = new Set(['initial', 'recording_error', 'expired', 'unexpected_model_or_tier', 'usage_exceeded_reserved_bound']);
 function scrub(value, reasons, key = '') {
   if (scrubbedKeys.has(key) && !(key === 'reason' && codedReasons.has(value))) {
-    reasons.add(key === 'intakeAnswers' || key === 'knownIntakeData' ? 'FREE_ANSWERS_REMOVED' : key === 'content' || key === 'contactContent' ? 'BODY_REMOVED' : 'TRANSIENT_OR_FREE_TEXT_REMOVED');
+    reasons.add(key === 'intakeAnswers' || key === 'knownIntakeData' ? 'FREE_ANSWERS_REMOVED' : key === 'content' || key === 'contactContent' || key === 'encryptedPayload' ? 'BODY_REMOVED' : 'TRANSIENT_OR_FREE_TEXT_REMOVED');
     return key === 'intakeAnswers' || key === 'knownIntakeData' ? {} : null;
   }
   if (Array.isArray(value)) return value.map(item => scrub(item, reasons));
@@ -195,10 +235,17 @@ function scrub(value, reasons, key = '') {
 export function classifyBackupDocument(path, data, now) {
   if (!Number.isSafeInteger(now) || now < 0 || !isDataPath(path, true) || !isDataJson(data) || !data || Array.isArray(data)) fail();
   const [root, id, child] = path.split('/');
+  // Short-lived, independently consented messages must not reappear after a restore.
+  if (root === 'businesses' && ['inboxThreads', 'inboxMessages', 'inboxOperations'].includes(child)) {
+    return { kind: 'exclude', data: null, reasonCodes: ['TRANSIENT_STATE_EXCLUDED'] };
+  }
+  if ((child === 'cancellationEvents' || child === 'manualAppointmentOperations' || child === 'catalogOperations') && data.businessId !== id) fail();
   const schema = child ? childSchema(root, child) : rootSchema(root, id, data);
   if (!schema || !(typeof schema === 'function' ? schema(data) : schema.safeParse(data).success)) fail();
   const expirable = ['platformSupportMessages', 'platformSupportConversations', 'platformWhatsAppEvents', 'platformWhatsAppConversations', 'chatStates', 'paymentImages'];
   if (expirable.includes(root) && typeof data.expiresAt === 'number' && data.expiresAt <= now) return { kind: 'exclude', data: null, reasonCodes: ['EXPIRED'] };
+  // The strict cancellation schema above accepts only structured receipt fields and a closed reason code.
+  if (child === 'cancellationEvents') return { kind: 'retain', data: { ...data }, reasonCodes: [] };
   const reasons = new Set(), value = scrub(data, reasons);
   if (child === 'appointments' && data.type === 'manual_block' && Object.hasOwn(data, 'serviceName')) { value.serviceName = null; reasons.add('TRANSIENT_OR_FREE_TEXT_REMOVED'); }
   if (value.bodyState === 'body_present') value.bodyState = 'body_erased';
@@ -206,7 +253,7 @@ export function classifyBackupDocument(path, data, now) {
   if (root === 'chatStates' || root === 'platformWhatsAppLinkChallenges') {
     return { kind: 'exclude', data: null, reasonCodes: ['TRANSIENT_STATE_EXCLUDED'] };
   }
-  const control = reasons.has('TRANSIENT_OR_FREE_TEXT_REMOVED') || ['platformWhatsAppLinks', 'whatsappInbox', 'whatsappOutbox', 'platformWhatsAppJobs', 'platformWhatsAppOutbox', 'bookingProposals', 'invitations'].includes(root)
+  const control = reasons.has('TRANSIENT_OR_FREE_TEXT_REMOVED') || ['platformWhatsAppLinks', 'whatsappInbox', 'whatsappOutbox', 'platformWhatsAppJobs', 'platformWhatsAppOutbox', 'bookingProposals', 'invitations', 'externalReminderJobs'].includes(root)
     || ['ownerRescheduleProposals', 'waitlistOffers'].includes(child) || root === 'serverSettings' && /^(?:invitation_code_|booking_dispatch_|booking_policy_operation_)/.test(id);
   if (control) return { kind: 'control', data: { backupControl: { version: 1, executable: false }, value }, reasonCodes: [...reasons, 'RECOVERY_RECONCILIATION_REQUIRED'] };
   return { kind: reasons.size ? 'sanitize' : 'retain', data: value, reasonCodes: [...reasons] };

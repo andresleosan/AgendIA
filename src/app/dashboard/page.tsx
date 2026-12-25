@@ -21,7 +21,11 @@ import { useBusiness } from "@/hooks/useBusiness";
 import { useResourceSchedules } from '@/hooks/use-resource-schedules';
 import { useOwnerAgenda } from '@/hooks/use-owner-agenda';
 import { preserveNewerAppointmentResults } from '@/hooks/use-appointment-attendance';
+import { BusinessInbox } from '@/components/business-inbox';
+import { readAgendaPreference, saveAgendaPreference } from '@/lib/client/agenda-preferences';
 import { OwnerAgendaCalendar } from '@/components/owner-agenda-calendar';
+import { OwnerCancellationReview, cancellationSource, matchesCancellation, useOwnerCancellation } from '@/components/owner-cancellation-review';
+import type { OwnerCancelCommand } from '@/lib/appointment-cancellation';
 import { OwnerAgendaAppointments } from '@/components/owner-agenda-appointments';
 import { OwnerClientRecordPanel } from '@/components/owner-client-record-panel';
 import { OwnerRescheduleBoundary } from '@/components/owner-reschedule-boundary';
@@ -91,6 +95,16 @@ function OwnerDashboardWorkspace({ business, businessError, isCurrentWorkspace }
   const [now, setNow] = useState(Date.now());
   const range = getOwnerAgendaRange(date, mode, now);
   const enabled = !!user && business.ownerUid === user.uid && !!business.sarinConfig.onboardingCompleted;
+  useEffect(() => {
+    if (!enabled || !user) return;
+    const saved = readAgendaPreference(user.uid, business.id);
+    if (!saved) return;
+    setMode(saved.mode);
+    setResourceSelection({ ownerKey, id: business.resources.some(item => item.id === saved.resourceId && item.active) ? saved.resourceId : null });
+  }, [enabled, ownerKey]);
+  function remember(nextMode: OwnerAgendaMode, resourceId: string | null) {
+    if (enabled && user) saveAgendaPreference(user.uid, business.id, { mode: nextMode, resourceId });
+  }
   const schedules = useResourceSchedules({ businessId: business.id, ownerUid: user?.uid ?? null, authEpoch, mode: 'read', enabled, requestScope });
   const scope = JSON.stringify([user?.uid, business?.id, date, range?.dates, range?.queryDates, range?.outsideDates, enabled, authEpoch]);
   const scopeRef = useRef({ key: scope });
@@ -148,6 +162,17 @@ function OwnerDashboardWorkspace({ business, businessError, isCurrentWorkspace }
     recordSelectionRef.current = next;
     setRecordSelection(next);
   };
+  const cancellation = useOwnerCancellation(requestScope, appointmentId => {
+    const known = appointmentSnapshots.current.rows.get(appointmentId);
+    if (known) invalidateRecord(known);
+    agenda.refresh();
+  });
+  type Review = { scope: typeof actionScope; source: Appointment };
+  const [review, setReview] = useState<Review | null>(null);
+  const activeReview = review?.scope === actionScope && !cancellation.pending && !rescheduleEntry
+    && matchesCancellation(appointmentSnapshots.current.rows.get(review.source.id), cancellationSource(review.source)) ? review : null;
+  const reviewRef = useRef(activeReview); reviewRef.current = activeReview;
+  useEffect(() => { if (review && !activeReview) setReview(null); }, [review, activeReview]);
   const activeNavigation = recordNavigation?.owner === navigationOwner && recordNavigation.dateKey === date && mode === 'day' ? recordNavigation : null;
   useEffect(() => {
     if (!recordNavigation) return;
@@ -202,11 +227,28 @@ function OwnerDashboardWorkspace({ business, businessError, isCurrentWorkspace }
       if (actionRequest.current === controller) actionRequest.current = null;
     }
   }
-  async function cancel(appointmentId: string) {
+  async function cancel(appointmentId: string, command?: OwnerCancelCommand) {
     if (scopeRef.current !== actionScope || !requestScope.canStartAction() || rescheduleRef.current || !enabled || !user || !range || !appointments.some(item => item.id === appointmentId && item.status === 'confirmed') || actionRequest.current || pendingAttendance()) return;
+    const source = appointmentSnapshots.current.rows.get(appointmentId);
+    if (!source || source.status !== 'confirmed' || source.dateKey !== date || source.tenantId !== business.id) return;
+    if (source.type === 'appointment') {
+      if (cancellation.isBlocked()) return;
+      if (!command) {
+        cancellation.clearMessage();
+        setError(null);
+        setReview({ scope: actionScope, source });
+        return;
+      }
+      if (!activeReview || reviewRef.current !== activeReview || !matchesCancellation(source, command)) return;
+      reviewRef.current = null; setReview(null);
+    } else if (source.type !== 'manual_block' || command) return;
     const controller = actionRequest.current = new AbortController();
     setSaving(true); setError(null);
     try {
+      if (command) {
+        await cancellation.submit(command, controller.signal, () => currentAction(controller));
+        return;
+      }
       const response = await ownerApiFetch<{ appointment: Appointment }>(requestScope, 'write', `/api/businesses/${business.id}/appointments`, {
         method: 'PATCH', signal: controller.signal, body: JSON.stringify({ appointmentId }),
       }, () => currentAction(controller));
@@ -272,20 +314,26 @@ function OwnerDashboardWorkspace({ business, businessError, isCurrentWorkspace }
           </Link>
         </div>
         <PaidTrialStatus subscription={sub} />
+        {accountConsent.active && !authority.protected && <BusinessInbox role="owner" businessId={business.id} businessName={business.name} />}
         {day?.state === 'ready' ? <ClientPolicyControls businessId={business.id} ownerUid={business.ownerUid} clients={[...new Map(appointments.filter(item => item.client?.uid).map(item => [item.client!.uid, { uid: item.client!.uid, name: item.client!.name }])).values()]} /> : <p className="text-sm text-sarin-muted">Las políticas de clientes estarán disponibles cuando cargue el día seleccionado.</p>}
         {actionError?.scope === actionScope && <Notice error>{actionError.message}</Notice>}
+        {cancellation.feedback}
+        {activeReview && <OwnerCancellationReview key={activeReview.source.id} source={activeReview.source} disabled={actionsBusy}
+          onClose={() => { if (reviewRef.current === activeReview) { reviewRef.current = null; setReview(null); } }}
+          onConfirm={command => void cancel(activeReview.source.id, command)} />}
         <OwnerAgendaCalendar business={business} scheduleContext={schedules.view ? { state: 'ready', view: schedules.view } : { state: schedules.phase === 'loading' ? 'loading' : 'error' }} mode={mode} selectedDate={date} resourceId={selectedResourceId} range={range} snapshot={agenda.snapshot} loading={agenda.loading} error={agenda.error} busy={combinedBusy}
-          onModeChange={value => { if (requestScope.canRead() && scopeRef.current === actionScope && !actionRequest.current && !pendingAttendance()) setMode(value); }}
+          onModeChange={value => { if (requestScope.canRead() && scopeRef.current === actionScope && !actionRequest.current && !pendingAttendance()) { remember(value, selectedResourceId); setMode(value); } }}
           onDateChange={value => { if (requestScope.canRead() && scopeRef.current === actionScope && !actionRequest.current && !pendingAttendance()) setDate(value); }}
-          onResourceChange={value => { if (requestScope.canRead() && scopeRef.current === actionScope && !actionRequest.current && !pendingAttendance()) setSelectedResourceId(value); }}
+          onResourceChange={value => { if (requestScope.canRead() && scopeRef.current === actionScope && !actionRequest.current && !pendingAttendance()) { remember(mode, value); setSelectedResourceId(value); } }}
           onRefresh={() => { if (requestScope.canRead() && scopeRef.current === actionScope && !actionRequest.current && !pendingAttendance()) agenda.refresh(); }} />
-        <div className="flex flex-wrap justify-end gap-x-5">{[['/dashboard/reports', 'Resumen operativo'], ['/dashboard/waitlist', 'Solicitudes en espera']].map(([href, label]) => <Link key={href} href={href} aria-disabled={actionsBusy || !enabled} onClick={event => { if (!requestScope.canRead() || scopeRef.current !== actionScope || actionRequest.current || pendingAttendance() || rescheduleRef.current || combinedBusy) event.preventDefault(); }} className="inline-flex min-h-11 items-center text-xs font-semibold text-sarin-blue underline-offset-4 hover:underline aria-disabled:opacity-50">{label}</Link>)}<Link href="/dashboard/qr-kit" className="inline-flex min-h-11 items-center gap-2 text-xs font-semibold text-sarin-blue underline-offset-4 hover:underline"><QrCode className="h-4 w-4" />Compartir mi QR</Link></div>
-        <OwnerAgendaAppointments key={`${user?.uid}:${business.id}:${date}`} business={business} dateKey={date} day={day} resourceId={selectedResourceId} saving={actionsBusy} requestScope={requestScope}
-          canManageAttendance={id => requestScope.canStartAction() && scopeRef.current === actionScope && !rescheduleRef.current && !actionRequest.current && [...registry.ids].every(pending => pending === id)}
+        <div className="flex flex-wrap justify-end gap-x-5">{[['/dashboard/manual-appointment', 'Nueva cita presencial'], ['/dashboard/reports', 'Resumen operativo'], ['/dashboard/waitlist', 'Solicitudes en espera']].map(([href, label]) => <Link key={href} href={href} aria-disabled={actionsBusy || !enabled} onClick={event => { if (!requestScope.canRead() || scopeRef.current !== actionScope || actionRequest.current || pendingAttendance() || rescheduleRef.current || combinedBusy) event.preventDefault(); }} className="inline-flex min-h-11 items-center text-xs font-semibold text-sarin-blue underline-offset-4 hover:underline aria-disabled:opacity-50">{label}</Link>)}<Link href="/dashboard/qr-kit" className="inline-flex min-h-11 items-center gap-2 text-xs font-semibold text-sarin-blue underline-offset-4 hover:underline"><QrCode className="h-4 w-4" />Compartir mi QR</Link></div>
+        <OwnerAgendaAppointments key={`${user?.uid}:${business.id}:${date}`} business={business} dateKey={date} day={day} resourceId={selectedResourceId} saving={actionsBusy} requestScope={requestScope} cancellationPending={cancellation.pending?.appointmentId}
+          canManageAttendance={id => !cancellation.isBlocked(id) && requestScope.canStartAction() && scopeRef.current === actionScope && !rescheduleRef.current && !actionRequest.current && [...registry.ids].every(pending => pending === id)}
           onReschedule={appointmentId => {
             if (!requestScope.canStartAction() || scopeRef.current !== actionScope || actionRequest.current || pendingAttendance() || rescheduleRef.current) return;
+            if (cancellation.isBlocked(appointmentId)) return;
             const known = appointmentSnapshots.current.rows.get(appointmentId);
-            if (!known || known.type !== 'appointment' || known.status !== 'confirmed' || known.tenantId !== business.id || known.dateKey !== date) return;
+            if (!known || known.type !== 'appointment' || known.status !== 'confirmed' || known.visit?.state === 'arrived' || known.tenantId !== business.id || known.dateKey !== date) return;
             const entry = { appointmentId }; rescheduleRef.current = entry; setRescheduleEntry(entry);
           }} onAttendanceBusyChange={onAttendanceBusyChange} onCancel={id => void cancel(id)} onOpenClientRecord={appointment => {
           if (!requestScope.canRead() || rescheduleRef.current || scopeRef.current !== actionScope || !enabled || actionRequest.current || pendingAttendance() || !user) return;

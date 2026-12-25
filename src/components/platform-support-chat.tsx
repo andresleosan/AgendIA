@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { usesWebOnlySupport } from '@/components/agendia-support-profile';
 import { useAuth } from '@/components/auth-provider';
 import { ConsentPanel, useAccountConsent } from '@/components/consent-panel';
 import { useConsent, type ConsentController } from '@/hooks/useConsent';
@@ -70,7 +71,7 @@ function permission(controller: ConsentController, uid: string, kind: 'account' 
   if (!controller.active || controller.loading || controller.error || controller.withdrawalRequested || !status || !receipt || receipt.uid !== uid || receipt.scope !== kind || receipt.action !== 'accept' || !receipt.termsAccepted || !receipt.dataAuthorized || receipt.revision !== status.revision || receipt.documents.fingerprint !== status.documents.fingerprint || receipt.documents.version !== version || status.documents.version !== version) return null;
   return [status.revision, status.documents.fingerprint, receipt.requestId, receipt.occurredAt, receipt.documents.version];
 }
-type Context = { scope: string; uid: string; admin: boolean; current: () => boolean; capture: () => () => boolean; fail: () => void };
+type Context = { scope: string; webOnly: boolean; uid: string; admin: boolean; current: () => boolean; capture: () => () => boolean; fail: () => void };
 // Each effect setup owns a generation. A later setup cannot revive its promises.
 function useLifetime() {
   const lifetime = useRef({ active: true, generation: 0 });
@@ -102,11 +103,12 @@ function useExpiry(action: () => void, deadlines: number[]) {
 export function PlatformSupportChat({ admin = false, initialThread = null }: { admin?: boolean; initialThread?: string | null }) {
   const lifetime = useLifetime();
   const auth = useAuth(), account = useAccountConsent(), support = useConsent(auth.user?.uid, 'platform_support');
+  const webOnly = usesWebOnlySupport() || auth.scope === 'agendia';
   const [visibility, setVisibility] = useState({ active: typeof document === 'undefined' || document.visibilityState !== 'hidden', epoch: 0 });
   const visibilityRef = useRef(visibility); visibilityRef.current = visibility;
   const [failed, setFailed] = useState<string | null>(null);
   const uid = auth.user?.uid, accountKey = uid ? permission(account, uid, 'account') : null, supportKey = uid ? permission(support, uid, 'platform_support') : null;
-  const scope = uid && !auth.loading && !auth.signingOut && (!admin || auth.isSuperadmin) && auth.isCurrentSession(uid, auth.authEpoch) && accountKey && supportKey ? JSON.stringify([uid, admin ? 'admin' : 'customer', auth.isSuperadmin, auth.authEpoch, accountKey, supportKey, visibility.epoch]) : null;
+  const scope = uid && !auth.loading && !auth.signingOut && (!admin || auth.isSuperadmin) && auth.isCurrentSession(uid, auth.authEpoch) && accountKey && supportKey ? JSON.stringify([uid, webOnly, admin ? 'admin' : 'customer', auth.isSuperadmin, auth.authEpoch, accountKey, supportKey, visibility.epoch]) : null;
   const identity = useRef(scope); identity.current = scope;
   useEffect(() => {
     const reset = (active: boolean) => { const next = { active, epoch: visibilityRef.current.epoch + 1 }; visibilityRef.current = next; setVisibility(next); };
@@ -117,11 +119,11 @@ export function PlatformSupportChat({ admin = false, initialThread = null }: { a
   const active = scope && visibility.active && failed !== scope;
   const activeRef = useRef(Boolean(active)); activeRef.current = Boolean(active);
   const current = () => lifetime.current() && activeRef.current && identity.current === scope && visibilityRef.current.active && visibilityRef.current.epoch === visibility.epoch && auth.isCurrentSession(uid!, auth.authEpoch);
-  const context: Context | null = active ? { scope, uid: uid!, admin, current, capture: () => { const owns = lifetime.capture(); return () => owns() && current(); }, fail: () => { if (current()) { identity.current = null; setFailed(scope); } } } : null;
+  const context: Context | null = active ? { scope, webOnly, uid: uid!, admin, current, capture: () => { const owns = lifetime.capture(); return () => owns() && current(); }, fail: () => { if (current()) { identity.current = null; setFailed(scope); } } } : null;
   return <div className="min-w-0 space-y-4 break-words">
-    <p className="text-sm leading-6">Conversaciones privadas con el equipo de SarinBot. El texto permanece disponible hasta 24 horas; los controles del hilo, hasta 30 días. El texto web no se envía automáticamente a IA. No adjuntes comprobantes ni datos sensibles aquí.</p>
+    <p className="text-sm leading-6">Conversaciones privadas con el equipo de soporte de AgendIA. El texto permanece disponible hasta 24 horas; los controles del hilo, hasta 30 días. El texto web no se envía automáticamente a IA. No adjuntes comprobantes ni datos sensibles aquí.</p>
     <ConsentPanel controller={account} title="Permisos de cuenta" />
-    <ConsentPanel controller={support} title="Permisos de soporte de SarinBot" blockedReason={!account.active ? 'Revisa primero los permisos de cuenta.' : undefined} />
+    <ConsentPanel controller={support} title={webOnly ? 'Permisos de soporte web' : 'Permisos de soporte compartido'} webOnlySupport={webOnly} blockedReason={!account.active ? 'Revisa primero los permisos de cuenta.' : undefined} />
     {!scope && <p role="status">Para leer o escribir, necesitamos comprobar tu sesión y tus permisos actuales de cuenta y soporte.</p>}
     {!visibility.active && <p role="status">Contenido privado borrado al salir de esta ventana. Al volver se consulta de nuevo.</p>}
     {scope && failed === scope && <div><p role="alert">No se pudo comprobar el soporte. Se borró el contenido de esta vista.</p><button type="button" className={button} onClick={() => { setFailed(null); setVisibility(value => ({ ...value, epoch: value.epoch + 1 })); }}>Volver a comprobar soporte</button></div>}
@@ -188,7 +190,7 @@ function SupportWorkspace({ context, initialThread }: { context: Context; initia
   }
   if (!context.current()) return null;
   return <div className="min-w-0 space-y-5">
-    {context.admin && <SupportRecipient context={context} />}
+    {context.admin && !context.webOnly && <SupportRecipient context={context} />}
     <div className="flex flex-wrap gap-3"><button type="button" className={button} onClick={() => { memory.current.cursor = null; sweepCursors.current.clear(); poll.refresh(); }}>Actualizar lista desde el inicio</button>{!context.admin && <button type="button" className={button} disabled={creation.busy || creation.review} onClick={() => void createConversation()}>{creation.uncertain ? 'Reintentar la misma creación' : 'Crear conversación'}</button>}</div>
     {creation.review && <button type="button" className={button} disabled={!poll.value || poll.value.catchingUp} onClick={() => { if (poll.value && !poll.value.catchingUp) setCreation(value => ({ ...value, review: false, notice: 'Lista actual revisada. Crear otra conversación requiere una nueva acción.' })); }}>He revisado la lista actual</button>}
     {creation.notice && <p role="status">{creation.notice}</p>}
@@ -276,7 +278,7 @@ function SupportThread({ context, thread }: { context: Context; thread: string }
       const result = await apiFetch<{ id: string; sequence: number; revision: number }>(path, { method: 'POST', signal: abort.signal, body: JSON.stringify({ requestId: op.requestId, expectedRevision: op.expectedRevision, text }) }, context.uid, current);
       if (!current()) return;
       if (!result || typeof result.id !== 'string' || !integer(result.sequence) || !integer(result.revision)) throw invalid();
-      operation.current = null; setDraft(''); setNotice('Mensaje confirmado en la web. El aviso de WhatsApp se consulta por separado.'); focusAfterCommit.current = current; poll.refresh();
+      operation.current = null; setDraft(''); setNotice(context.webOnly ? 'Mensaje confirmado en la web.' : 'Mensaje confirmado en la web. El aviso de WhatsApp se consulta por separado.'); focusAfterCommit.current = current; poll.refresh();
     } catch (cause) {
       if (!current()) return;
       memory.current = emptySupportMessages(); sweepCursors.current.clear(); refreshSweep.current = { cursor: null, cursors: new Set(), partial: false }; focusAfterCommit.current = null; poll.setValue(null); setDraft(''); setUnseen(0);
@@ -291,11 +293,11 @@ function SupportThread({ context, thread }: { context: Context; thread: string }
     <h3 className="break-all font-semibold">Conversación {thread}</h3>
     {poll.loading && <p role="status">Consultando mensajes…</p>}
     {value.catchingUp && <p role="status">Poniendo los mensajes al día. Se leen hasta 300 por ciclo de cinco segundos.</p>}
-    {refreshSweep.current.partial && <p role="status">Actualizando los avisos de mensajes anteriores; el recorrido continúa en cinco segundos.</p>}
+    {!context.webOnly && refreshSweep.current.partial && <p role="status">Actualizando los avisos de mensajes anteriores; el recorrido continúa en cinco segundos.</p>}
     {poll.value && !value.items.length && <p>Esta conversación todavía no tiene mensajes en la lectura actual.</p>}
     <p aria-live="polite" aria-atomic="true" className="text-sm">{unseen > 0 ? `${unseen} mensajes nuevos consultados.` : ''}</p>
     {unseen > 0 && <button type="button" className={button} onClick={() => { end.current?.focus(); end.current?.scrollIntoView({ block: 'nearest' }); setUnseen(0); }}>Ir a los mensajes nuevos</button>}
-    <ol aria-label="Mensajes consultados" className="space-y-3">{value.items.map(item => <li key={item.id} className="min-w-0 rounded-lg border border-sarin-line p-3"><p className="text-xs text-sarin-muted">{item.author === 'admin' ? 'Equipo SarinBot' : 'Cliente'} · mensaje {item.sequence} · confirmado en la web</p><p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{item.text ?? 'Texto vencido o no disponible.'}</p>{value.states[item.id] && <p className="mt-2 text-xs">Aviso de WhatsApp: {stateLabels[value.states[item.id]]}</p>}</li>)}</ol>
+    <ol aria-label="Mensajes consultados" className="space-y-3">{value.items.map(item => <li key={item.id} className="min-w-0 rounded-lg border border-sarin-line p-3"><p className="text-xs text-sarin-muted">{item.author === 'admin' ? 'Soporte de AgendIA' : 'Cliente'} · mensaje {item.sequence} · confirmado en la web</p><p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{item.text ?? 'Texto vencido o no disponible.'}</p>{!context.webOnly && value.states[item.id] && <p className="mt-2 text-xs">Aviso de WhatsApp: {stateLabels[value.states[item.id]]}</p>}</li>)}</ol>
     <div tabIndex={-1} ref={end} aria-label="Fin de los mensajes consultados" />
     <label htmlFor="support-message" className="block font-medium">Mensaje privado</label>
     <textarea ref={textarea} id="support-message" rows={4} value={draft} autoComplete="off" aria-describedby="support-message-hint support-message-notice" disabled={busy || review} onChange={event => setDraft(event.target.value)} className="w-full min-w-0 rounded-lg border border-sarin-line p-3" />
@@ -352,7 +354,7 @@ function SupportRecipient({ context }: { context: Context }) {
   if (!current()) return null;
   return <details className="space-y-3 rounded-lg border border-sarin-line p-3"><summary className="min-h-11 cursor-pointer">Avisos opcionales de WhatsApp al operador</summary>
     <p className="text-sm">{data?.config.configured && data.config.expiresAt !== null && Date.now() < data.config.expiresAt ? 'Hay un destinatario configurado y vigente.' : 'Sin destinatario vigente en esta lectura.'} Guardarlo no abre una ventana de WhatsApp ni activa el canal. Sin una ventana real y permisos vigentes, el aviso queda bloqueado; los avisos bloqueados no se reactivan.</p>
-    {link ? <label className="flex min-h-11 items-center gap-3"><input type="checkbox" checked={selected} onChange={event => setSelected(event.target.checked)} />Usar mi vinculación actual {link.maskedPhone}</label> : <p>No hay una vinculación propia vigente. Revisa «Vincular mi WhatsApp con SarinBot».</p>}
+    {link ? <label className="flex min-h-11 items-center gap-3"><input type="checkbox" checked={selected} onChange={event => setSelected(event.target.checked)} />Usar mi vinculación actual {link.maskedPhone}</label> : <p>No hay una vinculación propia vigente. Revisa «WhatsApp de soporte compartido».</p>}
     <button type="button" className={button} disabled={!link || !selected || busy || !data} onClick={() => void configure()}>{operation.current ? 'Reintentar la misma selección' : 'Guardar mi vinculación como destinatario'}</button><p role="status">{notice}</p>
   </details>;
 }

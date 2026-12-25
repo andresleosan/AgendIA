@@ -38,7 +38,11 @@ export async function verifyStructuredCases(db: Database, secondDb = db) {
     expect(slots[0].slots).toContain('09:00');
     const proposal = await createStructuredBookingProposal(f.actor, f.business.id, request, db);
     expect(proposal.expiresAt - Date.now()).toBeGreaterThan(590000);
-    expect(await createStructuredBookingProposal(f.actor, f.business.id, request, secondDb)).toEqual(proposal);
+    const retryStartedAt = Date.now();
+    const retried = await createStructuredBookingProposal(f.actor, f.business.id, request, secondDb);
+    expect(retried.timing?.serverNow).toBeGreaterThanOrEqual(retryStartedAt);
+    expect(retried.timing?.serverNow).toBeLessThanOrEqual(Date.now());
+    expect(retried).toEqual({ ...proposal, timing: { ...proposal.timing, serverNow: retried.timing?.serverNow } });
     const allProposals = await db.collection('bookingProposals').get();
     expect(JSON.stringify(allProposals.docs.map(doc => doc.data()))).not.toContain('SYNTHETIC_PRIVATE_SUBJECT');
     const [first, replay] = await Promise.all([confirmBookingProposal(f.actor, f.business.id, proposal.id, { ...contact, beneficiary }, db), confirmBookingProposal(f.actor, f.business.id, proposal.id, { ...contact, beneficiary }, secondDb)]);

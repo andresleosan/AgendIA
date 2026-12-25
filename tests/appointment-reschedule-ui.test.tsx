@@ -97,3 +97,55 @@ it('blocks a proposal after the catalog or current source changes without removi
   state.authorized = true; await mount(); const retained = button('Consultar nuevos horarios').props.onClick;
   await update({ business: { ...business, services: [{ ...business.services[0], price: 45000 }] } }); vi.mocked(apiFetch).mockClear(); await act(async () => retained()); expect(apiFetch).not.toHaveBeenCalled(); expect(button('Consultar nuevos horarios').props.disabled).toBe(true);
 });
+it('checks the original deadline with the server clock before availability reads and ignores the local wall clock', async () => {
+  let elapsed = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  try {
+    const tracked = { ...source, beneficiary: undefined, bookingTimeTerms: { version: 1, policyRevision: 2, cancelCutoffMinutes: 0, rescheduleCutoffMinutes: 60 } } as Appointment;
+    const clock = { serverNow: source.startAt - 3600001, receivedMono: 0 };
+    vi.setSystemTime(source.startAt + 86400000);
+    await mount({ clock, source: tracked, capability: { ...capability, dataMode: 'general', representedMinorsEnabled: false } });
+    expect(field('Nuevo día de la cita').props.disabled).toBe(false);
+    await act(async () => field('Nuevo día de la cita').props.onChange({ target: { value: '2030-01-03' } }));
+    const retained = button('Consultar nuevos horarios').props.onClick;
+    elapsed = 1;
+    vi.setSystemTime(now);
+    await act(async () => retained());
+    expect(apiFetch).not.toHaveBeenCalled();
+    await update({ clock: null });
+    expect(field('Nuevo día de la cita').props.disabled).toBe(true);
+  } finally { vi.restoreAllMocks(); }
+});
+
+it('reviews closed destination terms before changing the schedule and preserves an uncertain change after cutoff', async () => {
+  let elapsed = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  try {
+    const serverNow = source.startAt - 86400001;
+    const tracked = { ...source, beneficiary: undefined, bookingTimeTerms: { version: 1, policyRevision: 2, cancelCutoffMinutes: 2880, rescheduleCutoffMinutes: 1440 } } as Appointment;
+    await mount({ clock: { serverNow, receivedMono: 0 }, source: tracked, capability: { ...capability, dataMode: 'general', representedMinorsEnabled: false } });
+    await act(async () => field('Nuevo día de la cita').props.onChange({ target: { value: '2030-01-02' } }));
+    await act(async () => button('Consultar nuevos horarios').props.onClick());
+    await act(async () => button('10:00').props.onClick());
+    const read = vi.mocked(apiFetch).getMockImplementation()!;
+    const destination = Date.parse('2030-01-02T15:00:00Z');
+    vi.mocked(apiFetch).mockImplementationOnce(async (...args) => {
+      const value = await read(...args) as { proposal: Record<string, unknown> };
+      return { proposal: { ...value.proposal, timing: { serverNow, termsSource: 'snapshot', minAdvanceMinutes: 0, maxHorizonDays: 30, rescheduleDeadlineAt: destination - 86400000, cancelDeadlineAt: destination - 172800000 } } };
+    });
+    await act(async () => button('Revisar cambio de horario').props.onClick());
+    expect(button('Confirmar cambio de horario').props.disabled).toBe(true);
+    await act(async () => button('Confirmar cambio de horario').props.onClick());
+    expect(vi.mocked(apiFetch).mock.calls.some(([path]) => path.endsWith('/confirm'))).toBe(false);
+    await act(async () => renderer!.root.findByProps({ type: 'checkbox' }).props.onChange({ target: { checked: true } }));
+    vi.mocked(apiFetch).mockRejectedValueOnce(new Error('lost'));
+    await act(async () => button('Confirmar cambio de horario').props.onClick());
+    const original = vi.mocked(apiFetch).mock.calls.at(-1)!;
+    expect(original[0]).toMatch(/\/confirm$/);
+    elapsed = 1;
+    await update();
+    vi.mocked(apiFetch).mockRejectedValueOnce(new Error('still lost'));
+    await act(async () => button('Recuperar cambio de horario').props.onClick());
+    expect(vi.mocked(apiFetch).mock.calls.at(-1)![1]!.body).toBe(original[1]!.body);
+  } finally { vi.restoreAllMocks(); }
+});

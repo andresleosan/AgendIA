@@ -63,6 +63,11 @@ jobs:
           echo "SARIN_TEST_AGE_PATH=$RUNNER_TEMP/age" >> "$GITHUB_ENV"
       - run: pnpm test
       - run: node --test pages-gateway/tests/*.test.mjs
+      - run: node --test .agents/skills/avanzar/scripts/*.test.mjs
+      - name: Verify the isolated AgendIA API without cloud credentials
+        run: |
+          docker build -t agendia-api:check -f Dockerfile.api .
+          node scripts/smoke-agendia-image.mjs api agendia-api:check
       - run: pnpm --filter agendia-cloudflare-host --fail-if-no-match run check
       - run: pnpm run build
       - run: pnpm run build:pages

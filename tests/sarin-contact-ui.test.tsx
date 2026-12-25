@@ -3,33 +3,34 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { MarketingHome } from '@/components/marketing-home';
 import HelpPage from '@/app/ayuda/page';
+import manifest from '@/app/manifest';
+
 vi.mock('@/components/platform-whatsapp-link', () => ({ PlatformWhatsAppLink: () => null }));
 
-vi.mock('@/lib/sarin-contact', () => ({
-  sarinContact: { phone: '+12345678', displayPhone: '+1 234 5678' },
-  sarinWhatsAppUrl: 'https://wa.me/12345678',
-}));
-
-describe('public SarinBot support contact', () => {
-  it.each([false, true])('offers support with safe external attributes on marketing, standalone=%s', standalone => {
-    const html = renderToStaticMarkup(createElement(MarketingHome, { standalone }));
-    const anchor = [...html.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/g)].map(match => match[0]).find(value => value.includes('Contactar a Sarin Bot por WhatsApp')) ?? '';
-    expect(anchor).toContain('href="https://wa.me/12345678"');
-    expect(anchor).toContain('target="_blank"');
-    expect(anchor).toContain('rel="noopener noreferrer"');
-    expect(anchor).toContain('referrerPolicy="no-referrer"');
-    expect(anchor).toContain('class="agenda-text-link"');
-    expect(anchor).toContain('aria-hidden="true"');
+describe('AgendIA identity and support', () => {
+  it.each([
+    [false, undefined, '/soporte'],
+    [true, 'https://agendia-app.pages.dev', 'https://agendia-app.pages.dev/soporte'],
+    [true, undefined, 'mailto:alsdevstudio@alsdevstudio.com'],
+  ] as const)('uses AgendIA support on the homepage (standalone=%s, origin=%s)', (standalone, publicAppUrl, href) => {
+    const html = renderToStaticMarkup(createElement(MarketingHome, { standalone, publicAppUrl }));
+    expect(html).toContain('href="' + href + '"');
+    expect(html).toContain('Soporte de AgendIA');
+    expect(html).toContain('mascota de AgendIA');
+    expect(html).not.toMatch(/wa\.me|sarinbotsaas\.pages\.dev/);
   });
 
-  it('uses the support display phone in help and preserves a separate legal email', () => {
+  it('keeps the business channels separate from the public support contact', () => {
     const html = renderToStaticMarkup(createElement(HelpPage));
-    const anchor = [...html.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/g)].map(match => match[0]).find(value => value.includes('WhatsApp de SarinBot:')) ?? '';
-    expect(anchor).toContain('href="https://wa.me/12345678"');
-    expect(anchor).toContain('WhatsApp de SarinBot: +1 234 5678');
-    expect(anchor).toContain('target="_blank"');
-    expect(anchor).toContain('rel="noopener noreferrer"');
-    expect(anchor).toContain('referrerPolicy="no-referrer"');
-    expect(html.includes('href="mailto:')).toBe(true);
+    expect(html).toContain('href="/soporte"');
+    expect(html).toContain('Soporte privado de AgendIA');
+    expect(html).toContain('href="mailto:alsdevstudio@alsdevstudio.com"');
+    expect(html).not.toContain('wa.me/');
+  });
+
+  it('identifies the installed app and its mascot separately', () => {
+    expect(manifest().name).toBe('AgendIA');
+    expect(manifest().description).toContain('Sarin Bot');
+    expect(manifest().description).toContain('mascota');
   });
 });

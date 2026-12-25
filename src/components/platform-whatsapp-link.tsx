@@ -19,8 +19,8 @@ function OwnerLink() {
   const livePending = pending && link.clock < pending.expiresAt;
   return <div className="space-y-4">
     <ConsentPanel controller={account} title="Permisos de cuenta" />
-    <ConsentPanel controller={support} title="Permisos de soporte de SarinBot" blockedReason={!account.active ? 'Primero revisa los permisos de tu cuenta.' : undefined} />
-    <p className="text-sm leading-6 text-sarin-muted">La vinculación acredita el número que controlas para el soporte de SarinBot. No concede acceso de administración ni activa la atención automatizada por WhatsApp.</p>
+    <ConsentPanel controller={support} title="Permisos de soporte compartido" blockedReason={!account.active ? 'Primero revisa los permisos de tu cuenta.' : undefined} />
+    <p className="text-sm leading-6 text-sarin-muted">Este canal de soporte se comparte con SarinBot. La vinculación verifica que el número es tuyo. No concede acceso de administración ni activa la atención automatizada por WhatsApp.</p>
     {link.loading && <p role="status">Consultando tu vinculación…</p>}
     {link.error && <p role="alert">{link.error}</p>}
     {!link.active && <p role="alert">Vuelve a iniciar sesión para comprobar tu vinculación.</p>}
@@ -40,7 +40,7 @@ function OwnerLink() {
       <code aria-label="Comando temporal de vinculación" className="block select-all break-all whitespace-pre-wrap text-xs leading-6">{link.code.code}</code>
       <p className="text-xs">Vence: {date(link.code.expiresAt)}. El código dura diez minutos y solo aparece en esta sesión. No lo compartas con otras personas.</p>
       <button type="button" className={secondary} onClick={() => void link.copy()}>{link.copied ? 'Comando copiado' : 'Copiar comando'}</button>
-      {link.code.whatsappUrl ? <a href={link.code.whatsappUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="inline-flex min-h-11 items-center text-sm text-sarin-blue underline">Abrir chat de vinculación de SarinBot</a> : <p>No hay un destino de vinculación disponible. No envíes el comando a otro contacto; consulta soporte para comprobar el destino.</p>}
+      {link.code.whatsappUrl ? <a href={link.code.whatsappUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="inline-flex min-h-11 items-center text-sm text-sarin-blue underline">Abrir el chat de vinculación compartido</a> : <p>No hay un destino de vinculación disponible. No envíes el comando a otro contacto; consulta soporte para comprobar el destino.</p>}
       <ol className="list-decimal space-y-2 pl-5 text-sm"><li>Abre el chat de vinculación, copia el comando y pégalo manualmente en WhatsApp.</li><li>Envíalo desde el número indicado. Abrir el chat no envía ningún mensaje.</li><li>Vuelve aquí y actualiza el estado. Cuando el número esté comprobado, confirma en esta web.</li></ol>
     </div>}
     <div className="flex flex-wrap gap-3">
@@ -55,10 +55,10 @@ function OwnerLink() {
 }
 export function PlatformWhatsAppLink() {
   const { user, authEpoch, signingOut, loading, signIn, error } = useAuth();
-  return <section aria-label="Vincular mi WhatsApp con SarinBot" className="min-w-0 space-y-4 rounded-2xl border border-sarin-line bg-sarin-paper p-5 sm:p-6">
-    <h2 className="text-lg font-semibold">Vincular mi WhatsApp con SarinBot</h2>
+  return <section aria-label="WhatsApp de soporte compartido" className="min-w-0 space-y-4 rounded-2xl border border-sarin-line bg-sarin-paper p-5 sm:p-6">
+    <h2 className="text-lg font-semibold">WhatsApp de soporte compartido</h2>
     {user && !signingOut ? <OwnerLink key={JSON.stringify([user.uid, authEpoch])} /> : <>
-      <p className="text-sm leading-6">Inicia sesión con Google para revisar tus permisos y vincular el número que controlas.</p>
+      <p className="text-sm leading-6">Este canal se comparte con SarinBot. Inicia sesión con Google para gestionar tu vinculación.</p>
       {error && <p role="alert" className="text-sm">{error}</p>}
       <button type="button" className={button} disabled={loading || signingOut} onClick={() => void signIn()}>Iniciar sesión para vincular WhatsApp</button>
     </>}

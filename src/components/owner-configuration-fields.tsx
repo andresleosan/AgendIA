@@ -10,6 +10,7 @@ import { TextSuggestions } from '@/components/text-suggestions';
 import type { BookingCapability } from '@/lib/booking-subject';
 import type { BusinessConfig } from '@/lib/server/schemas';
 import type { OwnerConfigurationSection, ConfigurationIssue } from '@/lib/owner-configuration';
+import { CatalogVariant } from '@/components/catalog-variant';
 import { SERVICE_CATEGORY_MAX_LENGTH, SERVICE_DESCRIPTION_MAX_LENGTH } from '@/lib/service-catalog';
 import type { DaySchedule } from '@/types/firestore';
 
@@ -300,6 +301,8 @@ export function OwnerConfigurationFields({ section, draft, capability, disabled,
                     </label>
                   ))}
                 </fieldset>
+                <CatalogVariant service={service} disabled={disabled || services.length >= 60}
+                  add={variant => setServices(previous => previous.length < 60 ? [...previous, variant] : previous)} />
               </div>
             ))}
             <button
@@ -490,7 +493,7 @@ export function OwnerConfigurationFields({ section, draft, capability, disabled,
                 className={fieldClass + " mt-1.5 min-h-20"}
                 data-configuration-path="customRules" value={rules}
                 maxLength={3000}
-                placeholder="Explica cómo quieres que SarinBot atienda a tus clientes."
+                placeholder="Explica cómo quieres que Sarin Bot atienda a tus clientes."
                 onChange={(event) => setRules(event.target.value)}
               />
             </label>

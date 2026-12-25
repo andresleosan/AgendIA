@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Appointment } from '@/types/firestore';
 import { apiFetch, ApiError, errorMessage } from '@/lib/client/api';
+import { bookingNow, createBookingClock, type BookingClock } from '@/lib/client/booking-clock';
 import { startApiPolling } from '@/lib/client/api-polling';
 import { clientAppointmentSchema, compareClientAppointments, clientAppointmentDateKey, clientAppointmentsQuerySchema, clientAppointmentsPageSchema, type ClientAppointmentsCursor, type ClientAppointmentsPage, type ClientAppointmentsView } from '@/lib/client-appointments-pagination';
 
@@ -32,8 +33,22 @@ export function useClientAppointmentsPage(input: Scope) {
   const current = useRef({ ...input, base, key, navigation: active });
   current.current = { ...input, base, key, navigation: active };
   const authorized = () => mounted.current && blocked.current !== current.current.base && current.current.isCurrentSession(current.current.userId, current.current.authEpoch);
+  // The cursor's asOf is fixed for the entire chain. Only a verified read supplies a fresh clock.
+  const time = useRef<{ base: string; clock: BookingClock | null }>({ base, clock: null });
+  if (time.current.base !== base) time.current = { base, clock: null };
+  const owner = time.current;
+  const currentClock = () => time.current === owner && authorized() ? owner.clock : null;
+  const currentTime = () => bookingNow(currentClock());
+  function observeTime(serverNow: unknown) {
+    if (time.current !== owner || !authorized()) return;
+    const clock = createBookingClock(serverNow);
+    const previous = currentTime();
+    // A slower concurrent response must never reopen a closed deadline.
+    if (!clock || previous === null || clock.serverNow >= previous) owner.clock = clock;
+  }
   function publish(value: Snapshot) { saved.current = value; setSnapshot(value); }
   function loseAccess() {
+    time.current.clock = null;
     blocked.current = current.current.base;
     retained.current = null;
     publish({ key: current.current.key, page: null, loading: false, error: 'Tu sesión dejó de ser válida. Vuelve a iniciar sesión.', changed: false });
@@ -88,6 +103,7 @@ export function useClientAppointmentsPage(input: Scope) {
       if (!owns()) return;
       if (visited.current.chain !== chain) visited.current = { chain, ids: new Map() };
       visited.current.ids.set(active.stack.length, new Set(page.rows.map(row => row.id)));
+      observeTime(page.checkedAt);
       observed.current = { key, rows: page.rows };
       const previous = saved.current.key === key ? saved.current : null;
       if (!firstResult && previous?.page && (previous.changed || JSON.stringify(previous.page.rows) !== JSON.stringify(page.rows))) {
@@ -130,12 +146,13 @@ export function useClientAppointmentsPage(input: Scope) {
     if (!owns() || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new ApiError('No se pudo verificar la cita.', 403);
     const abort = new AbortController(); points.current.add(abort);
     try {
-      const response = await deadline(signal => apiFetch<{ appointment: unknown }>(`/api/businesses/${encodeURIComponent(scope.businessId)}/appointments/${encodeURIComponent(id)}`, { signal }, scope.userId, owns, status => {
+      const response = await deadline(signal => apiFetch<{ appointment: unknown; serverNow?: unknown }>(`/api/businesses/${encodeURIComponent(scope.businessId)}/appointments/${encodeURIComponent(id)}`, { signal }, scope.userId, owns, status => {
         if (owns() && (status === 401 || status === 403)) loseAccess();
       }), abort);
       if (!owns() || abort.signal.aborted) throw new ApiError('La sesión cambió.', 401);
       const row = clientAppointmentSchema.safeParse(response.appointment);
       if (!row.success || row.data.id !== id || row.data.tenantId !== scope.businessId || row.data.client?.uid !== scope.userId) throw new ApiError('No se pudo comprobar la cita.', 503);
+      if (Object.hasOwn(response, 'serverNow')) observeTime(response.serverNow);
       return row.data;
     } catch (error) {
       if (owns() && error instanceof ApiError && (error.status === 401 || error.status === 403)) loseAccess();
@@ -150,6 +167,6 @@ export function useClientAppointmentsPage(input: Scope) {
     setView: (view: ClientAppointmentsView) => { if (view !== active.view) transition({ ...active, view, incoming: undefined, stack: [], revision: active.revision + 1, chain: active.chain + 1 }); },
     setDateKey: (dateKey: string) => transition({ ...active, dateKey, incoming: undefined, stack: [], revision: active.revision + 1, chain: active.chain + 1 }),
     next, previous, refresh: () => transition({ ...active, incoming: undefined, stack: [], revision: active.revision + 1, chain: active.chain + 1 }),
-    retry: () => polling.current?.refresh(), lookup, patchAppointment,
+    retry: () => polling.current?.refresh(), lookup, patchAppointment, currentClock, currentTime,
   };
 }

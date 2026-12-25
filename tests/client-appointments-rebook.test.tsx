@@ -88,7 +88,7 @@ describe('rebooking from the own appointment history', () => {
   });
 
   it('limits rebooking to History even when a historical visit is visible in Calendar', async () => {
-    state.rows.push(appointment('future', { status: 'confirmed', startAt: now + 86400000, endAt: now + 86400000 + 1800000 }));
+    state.rows.push(appointment('future', { status: 'confirmed', dateKey: '2026-10-18', startAt: now + 86400000, endAt: now + 86400000 + 1800000 }));
     await mount(); expect(rebookButtons()).toHaveLength(0);
     await history(); expect(rebookButtons()).toHaveLength(1);
     await act(async () => button('Calendario').props.onClick());
@@ -157,7 +157,7 @@ describe('rebooking from the own appointment history', () => {
   });
 
   it.each(['cancel', 'export'])('blocks rebooking while an existing appointment action is pending: %s', async operation => {
-    state.rows.push(appointment('future', { status: 'confirmed', startAt: now + 86400000, endAt: now + 86400000 + 1800000 }));
+    state.rows.push(appointment('future', { status: 'confirmed', dateKey: '2026-10-18', startAt: now + 86400000, endAt: now + 86400000 + 1800000 }));
     let finishImage!: (value: Blob) => void;
     if (operation === 'export') state.image.mockImplementation(() => new Promise(resolve => { finishImage = resolve; }));
     await mount(); await history(); const staleClick = rebookButtons()[0]?.props.onClick; expect(staleClick).toBeTypeOf('function');

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repository": "andresleosan/AgendIA",
-  "revision": 56,
-  "currentTaskId": "AG-CLOUD",
+  "revision": 59,
+  "currentTaskId": null,
   "tasks": [
     {
       "id": "AG-DB",
@@ -380,9 +380,13 @@
       "title": "Completar el aprovisionamiento aislado de AgendIA",
       "dependsOn": [],
       "acceptance": "Con autorización específica comprobar D1 agendia-data, R2 agendia-files y un proyecto Firebase propio, vacíos de datos comerciales. Verificar el emisor, permisos y destinos de prueba para agendia-api y agendia-web. No reutilizar cuentas, copiar datos ni cambiar el tráfico de producción.",
-      "status": "needs_input",
-      "context": "D1 y R2 propios creados. Firebase pendiente por cuota de proyectos. Retomar cuando haya capacidad o un proyecto propio vacío y autorizado. El desarrollo local puede continuar.",
-      "resume": "25 de diciembre de 2026. Google Cloud confirmó en Proyecto nuevo que la cuenta alcanzó su límite. No se identificó un proyecto Firebase propio de AgendIA. En Cloudflare se verificaron por lectura D1 agendia-data sin tablas de usuario y R2 agendia-files con 0 objetos. agendia-web tiene despliegues previos y agendia-api todavía no existe en la cuenta. Pasaron 21 pruebas locales del Worker y 4 de identidad y permisos simulados. Falta ampliar la cuota o autorizar un proyecto vacío y exclusivo, y verificar el emisor, los permisos y los destinos de prueba reales. No se creó infraestructura, no se importaron datos y no se publicó. Antes de reanudar, conciliar el avance local con el origen sin activar un despliegue no autorizado."
+      "status": "done",
+      "context": "El origen definitivo, las credenciales de servicio y el UID en el Worker de API corresponden a la publicación autorizada. La API privada aún no está publicada. La interfaz remota sigue en transición. Ver docs/independencia.md.",
+      "evidence": {
+        "sha": "8ce26ee9e5b8de65109b4629d6d68bed4accbf2c",
+        "dirty": true,
+        "result": "25 de diciembre de 2026. D1 agendia-data sin tablas de usuario y R2 agendia-files sin objetos, comprobados en solo lectura. Firebase agendia-als activo, una aplicación web y solo la cuenta verificada del titular, sin datos comerciales. Acceso real con Google, correo verificado, cuenta habilitada, UID, emisor, audiencia y revocación comprobados. API local 401 sin sesión, 403 antes del rol y 200 con administrador en el ámbito de AgendIA. Se retiró el origen temporal. Los perfiles locales privados no entran en Git ni en las imágenes. Pasaron 232 pruebas en 36 suites, 18 del gateway, 21 del Worker, tipos, dos simulaciones, Pages y comprobaciones Docker sin red con datos sintéticos (13 UI y 15 API). Auditoría sin vulnerabilidades conocidas. Sin importaciones, migraciones remotas, cambios de tráfico ni despliegues."
+      }
     },
     {
       "id": "AG-MIGRATE",

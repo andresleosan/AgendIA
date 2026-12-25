@@ -51,7 +51,7 @@ La aceptación de la separación cubre el producto actual. Las ampliaciones come
 
 ## Recursos y operaciones con permiso
 
-- **AG-CLOUD** puede adelantarse si hay autorización para el entorno. Ya se crearon D1 `agendia-data` y R2 `agendia-files`. La cuota de proyectos impide completar Firebase. Mientras se resuelve, dejar la tarea pendiente y continuar en local. Para completarla, verificar proyecto, permisos y destinos propios sin conectar tráfico real.
+- **AG-CLOUD** verificó D1 `agendia-data`, R2 `agendia-files` y Firebase `agendia-als`. Se comprobó el acceso con Google y el rol del titular en el perfil local. La [preparación de la publicación](../../independencia.md) conserva los pasos pendientes para producción.
 - **AG-LIVE** requiere AG-QA, AG-CLOUD y permiso de publicación para el cambio de producción. No se heredan permisos de entrega de otro proyecto ni de una versión anterior.
 - **AG-MIGRATE** queda diferida. Solo una nueva decisión sobre importación justificaría evaluarla. **AG-WA** también queda diferida hasta disponer de una línea propia y autorización. Ninguna impide el lanzamiento. Los enlaces de contacto de cada negocio se conservan.
 

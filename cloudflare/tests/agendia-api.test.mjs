@@ -17,6 +17,11 @@ const config = file => JSON.parse(readFileSync(new URL(file, import.meta.url), '
 test('independent Pages, private API and storage have their own bindings and no scheduled sends', () => {
   const worker = config('../wrangler.agendia-api.jsonc'), pages = config('../../wrangler.agendia.jsonc');
   assert.equal(worker.name, 'agendia-api');
+  assert.equal(worker.vars.AGENDIA_FIREBASE_PROJECT_ID, 'agendia-als');
+  for (const key of ['AGENDIA_ADMIN_UID', 'AGENDIA_FIREBASE_CLIENT_EMAIL', 'AGENDIA_FIREBASE_PRIVATE_KEY']) {
+    assert.equal(Object.hasOwn(worker.vars, key), false);
+  }
+  assert.equal(pages.vars.AGENDIA_FIREBASE_PROJECT_ID, undefined);
   assert.equal(worker.workers_dev || worker.preview_urls, false);
   assert.equal(worker.triggers, undefined);
   assert.deepEqual(worker.d1_databases.map(db => [db.binding, db.database_name, db.migrations_dir]), [['AGENDIA_DB', 'agendia-data', 'migrations-agendia']]);

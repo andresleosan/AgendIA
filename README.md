@@ -10,7 +10,7 @@ Para distinguir el producto de los servicios que aún comparte, consulta el [pla
 
 AgendIA tiene su propio [plan de tareas](docs/implementation/agendia/PLAN.md), API privada, [esquema D1 y R2](docs/agendia-datos.md) y administración en `/admin/agendia`. El proyecto se puede desarrollar y validar sin instalar Sarin Bot. El asistente se ejecuta con los negocios, permisos y cuotas de AgendIA.
 
-La configuración de producción sigue en transición. El perfil independiente está en `wrangler.agendia.jsonc` y `cloudflare/wrangler.agendia-api.jsonc`. El arranque será vacío, sin importar usuarios ni datos. La identidad de Firebase y el acceso del titular siguen pendientes de aprovisionamiento. WhatsApp se habilitará solo cuando se disponga de una línea propia.
+La configuración de producción sigue en transición. El perfil independiente está en `wrangler.agendia.jsonc` y `cloudflare/wrangler.agendia-api.jsonc`. Se verificó el acceso del titular con Google en el proyecto Firebase propio y el rol de administrador en una prueba local. La publicación requiere preparar sus secretos y el origen web definitivo. No se importaron usuarios ni datos. WhatsApp se habilitará solo cuando se disponga de una línea propia.
 
 La UI se compila sin API, secretos ni instrumentación. Su Worker carece de red saliente. El contenedor de API admite solo las rutas comerciales y administrativas del producto mediante el gateway. Las credenciales privadas pertenecen al Worker de API.
 

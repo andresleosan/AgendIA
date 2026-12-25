@@ -60,7 +60,7 @@
     }
   ],
   "vars": {
-    "AGENDIA_FIREBASE_PROJECT_ID": "",
+    "AGENDIA_FIREBASE_PROJECT_ID": "agendia-als",
     "AGENDIA_PUBLIC_ORIGIN": "https://agendia-app.pages.dev"
   }
 }

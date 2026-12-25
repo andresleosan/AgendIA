@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repository": "andresleosan/AgendIA",
-  "revision": 60,
-  "currentTaskId": "AG-LIVE",
+  "revision": 61,
+  "currentTaskId": null,
   "tasks": [
     {
       "id": "AG-DB",
@@ -406,7 +406,12 @@
         "AG-CLOUD"
       ],
       "acceptance": "Solo con autorización de producción y un plan de reversión, verificar SHA, CI, destinos de AgendIA, salud y permisos. Comprobar el inicio sin datos heredados, sin apuntar a servicios de Sarin y sin doble escritura ni envíos reales.",
-      "status": "in_progress"
+      "status": "done",
+      "evidence": {
+        "sha": "0107fae95e37f8b6f5592b26f2b7cdb473807591",
+        "dirty": false,
+        "result": "25 de diciembre de 2026. Publicación autorizada en https://agendia-als.pages.dev con el SHA 0107fae95e37f8b6f5592b26f2b7cdb473807591 y el CI 51753017195 en verde. Interfaz agendia-web-als y API agendia-api privadas con ese SHA. D1 propia, único escritor, migraciones y dos marcadores verificados con integridad correcta en revisión 2. R2 vacío. OIDC restringido al Worker desplegado, sin clave de servicio. Se verificaron Google y la administración en la web real con la cuenta del titular, sin negocios ni comprobantes. Se cerró la sesión. Pasaron las 14 comprobaciones públicas, incluidos 401 sin sesión, 403 para el origen anterior y 404 para WhatsApp. En local pasaron 5442 pruebas de aplicación y se omitieron 114. Auditoría sin vulnerabilidades conocidas. La página anterior conserva 60e5d8a. Sin datos heredados, dobles escrituras, cobros ni envíos. La reversión cierra solo el sitio nuevo. Quedan diferidos AG-WA y AG-MIGRATE."
+      }
     },
     {
       "id": "AG-WA",

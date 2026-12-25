@@ -17,10 +17,12 @@ function Controls({ businessId, ownerUid, appointment, disabled, onSaved, onBusy
   const [draft, setDraft] = useState<{ signature: string; status: AttendanceTargetStatus } | null>(null);
   const [correction, setCorrection] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const newer = (left: Appointment, right: Appointment) => (left.attendance?.revision ?? 0) > (right.attendance?.revision ?? 0)
-    || (left.status === 'cancelled_by_owner' && right.status === 'confirmed' && left.attendance?.revision === right.attendance?.revision)
-    || ((left.attendance?.revision ?? 0) === (right.attendance?.revision ?? 0) && (left.rescheduleRevision ?? 0) > (right.rescheduleRevision ?? 0));
-  const current = [attendance.result?.appointment, attendance.history?.appointment].reduce<Appointment>((latest, candidate) => candidate && newer(candidate, latest) ? candidate : latest, appointment);
+  const current = attendance.appointment;
+  // Refresh an expanded history after a write or an external correction. A failed read needs an explicit retry.
+  useEffect(() => {
+    if (historyOpen && !disabled && !attendance.busy && !attendance.history && !attendance.historyLoading
+      && !attendance.historyError && !attendance.error) void attendance.loadHistory();
+  }, [historyOpen, disabled, attendance]);
   const signature = JSON.stringify([current.status, current.attendance?.revision ?? 0, current.attendance?.lastEventId, current.rescheduleRevision ?? 0, current.startAt, current.endAt, current.reservedUntilAt, current.resourceId, current.visit?.revision]);
   const arrived = current.visit?.state === 'arrived';
   const proposal = draft?.signature === signature ? draft.status : null;

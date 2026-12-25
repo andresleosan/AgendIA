@@ -6,6 +6,7 @@ import type { DataCommand, DataCommitResult, DataReadResult } from '../shared/da
 import type { AttendanceCommand } from '@/lib/appointment-attendance';
 import { readAppointmentAttendanceHistory, updateAppointmentAttendance } from '@/lib/server/appointment-attendance';
 import { cancelAppointment } from '@/lib/server/bookings';
+import { cancelOwnerAppointment } from '@/lib/server/appointment-cancellation';
 import { updateRepresentationReview } from '@/lib/server/representation-review';
 import { clientPolicyKey } from '@/lib/server/client-policy';
 import { createBookingProposal, confirmBookingProposalDetailed } from '@/lib/server/booking-proposals';
@@ -42,6 +43,31 @@ async function invariant(f: Fixture, events: number, lockVersion: number) {
   expect(locks.docs.map(row => row.id).sort()).toEqual(['2030-01-07_demo-chair', `client_${clientPolicyKey(f.appointment.client!.uid)}`].sort());
   for (const lock of locks.docs) expect(lock.data()?.version).toBe(lockVersion);
 }
+
+it.each(['outdated-head', 'missing-previous', 'missing-metadata'] as const)('rejects a new result or withdrawal over a broken history (%s)', async fault => {
+  const f = await scenario();
+  const first = await save(f);
+  const correction = await save(f, attendanceCorrectionCommand);
+  if (fault === 'outdated-head') await f.appointmentRef.set(first.appointment);
+  if (fault === 'missing-previous') await f.businessRef.collection('attendanceEvents').doc(first.applied.eventId).delete();
+  if (fault === 'missing-metadata') await f.appointmentRef.set(f.appointment);
+  const result = fault === 'outdated-head' ? first.applied : correction.applied;
+  const command: AttendanceCommand = fault === 'missing-metadata'
+    ? { ...f.command, requestId: 'demo-repeated-initial' }
+    : { requestId: 'demo-withdraw-damaged', expectedRevision: result.revision, expectedRescheduleRevision: 0,
+        expectedStatus: result.status, status: 'confirmed', correctionReason: 'recording_error' };
+  const unchanged = await snapshot();
+  await expect(readAppointmentAttendanceHistory(f.owner, f.business.id, f.appointment.id, undefined, db))
+    .rejects.toMatchObject({ code: 'ATTENDANCE_RECORD_UNVERIFIABLE' });
+  await expect(save(f, command)).rejects.toMatchObject({ status: 503, code: 'ATTENDANCE_RECORD_UNVERIFIABLE' });
+  if (fault === 'missing-metadata') {
+    await expect(cancelOwnerAppointment(f.owner, f.business.id, {
+      appointmentId: f.appointment.id, requestId: 'demo-cancel-orphan', reason: 'booking_error', reviewed: true,
+      expectedStartAt: f.appointment.startAt, expectedRescheduleRevision: 0, expectedAttendanceRevision: 0,
+    }, db)).rejects.toMatchObject({ status: 503, code: 'ATTENDANCE_RECORD_UNVERIFIABLE' });
+  }
+  expect(await snapshot()).toEqual(unchanged);
+});
 
 it('d1SerializesResultsAndCorrections', async () => {
   const f = await scenario();

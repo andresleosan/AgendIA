@@ -119,7 +119,18 @@ export function useAppointmentAttendance({ scope, appointment, enabled, requestS
   if (ref.current.key !== key) ref.current = generation(key, appointment);
   const current = ref.current;
   const requestContext = useRef(requestScope); requestContext.current = requestScope;
-  if (current.source !== appointment) { current.source = appointment; current.appointment = appointment; }
+  if (current.source !== appointment) {
+    current.source = appointment;
+    // A dashboard refresh may lag behind a verified read or a write receipt.
+    if ((appointment.rescheduleRevision ?? 0) >= (current.appointment.rescheduleRevision ?? 0)) {
+      // Never infer an audit trail for a legacy outcome from a prior dashboard row alone.
+      const legacy = !appointment.attendance && (appointment.status === 'completed' || appointment.status === 'no_show');
+      current.appointment = legacy && !current.history && !current.result ? appointment
+        : preserveNewerAppointmentResults(appointment, current.appointment);
+    }
+    if (current.history && (!sameHead(current.appointment, current.history)
+      || current.history.appointment.status !== current.appointment.status)) current.history = null;
+  }
   const [, render] = useReducer(value => value + 1, 0);
   const active = () => ref.current === current && current.key !== null && current.live && (!requestContext.current || (requestContext.current.ownerUid === scope.ownerUid && requestContext.current.businessId === scope.businessId && requestContext.current.isCurrent()));
   const publish = () => { if (active()) render(); };
@@ -205,7 +216,7 @@ export function useAppointmentAttendance({ scope, appointment, enabled, requestS
       if (beforeRevision !== undefined && previous?.events.length && page.events.length
         && previous.events[previous.events.length - 1].previousStatus !== page.events[0].status) throw new Error(INVALID);
       current.history = beforeRevision === undefined ? page : { ...page, events: [...(previous?.events ?? []), ...page.events] };
-      current.appointment = page.appointment;
+      current.appointment = preserveNewerAppointmentResults(page.appointment, latest);
       current.blocked = false;
       // A history snapshot cannot resolve the receipt for a previously sent command.
       if (!current.pending) current.error = null;
@@ -215,5 +226,5 @@ export function useAppointmentAttendance({ scope, appointment, enabled, requestS
       if (current.read === controller) { current.read = null; current.historyLoading = false; publish(); }
     }
   }
-  return { busy: current.busy, canWithdraw: canWithdraw(), get hasPending() { return current.pending !== null; }, error: current.error, result: current.result, history: current.history, historyLoading: current.historyLoading, historyError: current.historyError, submit, retryPending: send, loadHistory };
+  return { appointment: current.appointment, busy: current.busy, canWithdraw: canWithdraw(), get hasPending() { return current.pending !== null; }, error: current.error, result: current.result, history: current.history, historyLoading: current.historyLoading, historyError: current.historyError, submit, retryPending: send, loadHistory };
 }

@@ -4,7 +4,8 @@ import { PATCH as cancel } from '@/app/api/businesses/[id]/appointments/route';
 import { appointmentAttendanceCommandSchema, appointmentAttendanceEventSchema, assertAttendanceTransition } from '@/lib/appointment-attendance';
 import type { DataCommand } from '../shared/data-protocol';
 import { EXTERNAL_REMINDER_LEAD_MS, EXTERNAL_REMINDER_WINDOW_MS, type ExternalReminderJob } from '../shared/external-appointment-reminders';
-import { externalReminderJobId, externalReminderOccurrenceForAppointment, EXTERNAL_REMINDER_TOMBSTONE_RETENTION_MS } from '@/lib/server/external-reminder-jobs';
+import { externalReminderJobId, externalReminderOccurrenceForAppointment, EXTERNAL_REMINDER_TOMBSTONE_RETENTION_MS,
+  finalizeAcceptedExternalReminderJob, parseExternalReminderJob } from '@/lib/server/external-reminder-jobs';
 import { createCloudflareDatabase } from '@/lib/storage/database';
 import { attendanceAppointment as source, attendanceBusiness as business, attendanceCommand as initial,
   attendanceFixture, attendanceNow as end, attendanceOwner as owner } from './appointment-attendance-contract';
@@ -134,6 +135,50 @@ it.each(['completed', 'no_show'] as const)('clears %s once, preserves its agreem
     expect((await businessRef.get()).data()?.subscription).toEqual(business.subscription);
     expect((await jobs.get()).size).toBe(1);
     expect((await jobRef.get()).data()).toEqual(suppressed);
+  });
+}, 45_000);
+
+it('keeps a late provider acceptance obsolete after clearing a no-show and never queues another attempt', async () => {
+  await withAgendiaTransport(async () => {
+    const db = createCloudflareDatabase();
+    const { appointmentRef } = await attendanceFixture(db);
+    const pending = reminderBeforeAttendance();
+    const sending: ExternalReminderJob = {
+      ...pending, state: 'sending', createdAt: pending.dueAt - 60_000, updatedAt: pending.dueAt,
+      firstAttemptAt: pending.dueAt, attempts: 1, nextAttemptAt: null,
+      leaseToken: 'demo-in-flight', leaseExpiresAt: pending.dueAt + 90_000,
+      authorityFingerprint: 'f'.repeat(64), payloadHash: 'a'.repeat(64), payloadPurgeAt: pending.expiresAt,
+      encryptedPayload: { version: 1, iv: 'A'.repeat(16), tag: 'B'.repeat(22), data: 'CIPHERTEXT' },
+    };
+    await appointmentRef.set({ ...source, createdAt: sending.createdAt });
+    const jobs = db.collection('externalReminderJobs');
+    const jobId = externalReminderJobId(business.id, sending.occurrence);
+    const jobRef = jobs.doc(jobId);
+    await jobRef.set(sending);
+    expect((await patch({ ...initial, status: 'no_show' })).status).toBe(200);
+    const invalidated = { ...sending, updatedAt: end, invalidatedAt: end, reason: 'appointment_no_show' };
+    expect((await jobRef.get()).data()).toEqual(invalidated);
+
+    vi.mocked(Date.now).mockReturnValue(end + 1000);
+    const command = { ...clear, expectedStatus: 'no_show' };
+    expect((await patch(command)).status).toBe(200);
+    expect((await appointmentRef.get()).data()?.status).toBe('confirmed');
+    const live = parseExternalReminderJob((await jobRef.get()).data(), { jobId });
+    expect(live).toEqual(invalidated);
+    // Even if the original occurrence looks current again, the first invalidation wins.
+    const accepted = finalizeAcceptedExternalReminderJob(live, 'demo-late-200', end + 2000, {
+      sourceCurrent: true, authorityCurrent: true, verifiable: true,
+    });
+    expect(accepted).toMatchObject({
+      state: 'accepted_obsolete', invalidatedAt: end, reason: 'appointment_no_show', providerId: 'demo-late-200',
+      attempts: 1, nextAttemptAt: null, leaseToken: null, leaseExpiresAt: null, encryptedPayload: null, payloadPurgeAt: null,
+    });
+    await jobRef.set(accepted);
+    vi.mocked(Date.now).mockReturnValue(end + 3000);
+    expect(await (await patch(command)).json()).toMatchObject({ replayed: true });
+    expect((await cancelVisit(2)).status).toBe(200);
+    expect((await jobs.get()).size).toBe(1);
+    expect((await jobRef.get()).data()).toEqual(accepted);
   });
 }, 45_000);
 

@@ -42,6 +42,16 @@ Se consolidaron los recorridos de las citas sobre el árbol local de AgendIA. Lo
 | Archivar una oferta | El archivo queda restringido al dueño autorizado. Las citas anteriores conservan el margen de limpieza verificable. Se puede desactivar una estación usada por un servicio archivado. Antes de eliminarla se debe restaurar el servicio y reasignarlo. |
 | Consultar la ficha | La consulta está vinculada a la cita y al negocio. Bloquear futuras reservas no borra los registros previos. Se probaron cuentas homónimas, consentimiento retirado y sustitución del dueño. |
 
+### Retirar un resultado de asistencia (AG-ATTENDANCE)
+
+Una vez concluido el servicio y su margen de preparación, el dueño puede elegir **Corregir resultado**, **Retirar resultado** y **Confirmar retiro**. La cita vuelve a **Pendiente de registrar**. Conserva el horario, sus condiciones y la marca anterior en el historial privado. El dueño puede registrar otro resultado o revisar una cancelación posterior. Si la marca antigua carece de historial verificable, la opción de retirarla no aparece.
+
+- La [prueba de D1 local](../../../tests/appointment-attendance-d1.test.ts) comprueba que el servidor rechace una revisión atrasada, la pérdida del evento anterior y una cita sin referencia a sus eventos. Antes de escribir se verifica la misma página de historial que se usa para la revisión inicial, con hasta 20 resultados y un registro adicional para comprobar la continuidad.
+- Las [pruebas del panel](../../../tests/appointment-attendance-ui.test.tsx) comprueban que una copia atrasada de la agenda no sustituya el retiro verificado. Cuando la agenda recibe una revisión nueva, el historial abierto se actualiza y el cerrado espera a que el dueño lo abra. Un fallo de lectura permite volver a consultar sin repetir la escritura.
+- En la [prueba del recordatorio](../../../tests/agendia-attendance-clear.test.ts) se simula una aceptación tardía del proveedor después del retiro. El aviso queda invalidado y conserva un único intento incluso tras repetir la solicitud y cancelar la cita. No se envían mensajes reales.
+
+En la revisión local del 25 de diciembre se ejecutaron por separado las ocho pruebas de restauración sintética y el resto de la suite. Las ocho pasaron. En el resto pasaron 5.429 pruebas, se omitieron 114 y falló una por reutilizar una cita con eventos anteriores al preparar otra prueba. Se aislaron los dos escenarios y se comprobó el rechazo de esa inconsistencia en [reprogramación](../../../tests/owner-rescheduling-d1.test.ts). La repetición abarcó las dos suites de D1 afectadas, con 31 pruebas aprobadas. También pasaron TypeScript y las compilaciones locales de Next y Pages.
+
 ### Bandeja voluntaria del negocio
 
 La bandeja web es independiente del soporte de plataforma, de la conversación privada y de WhatsApp. El cliente elige abrirla. El dueño puede tomarla y cerrarla. El acuse simulado es local y no consume cuota de IA. El chat privado y la reserva siguen disponibles si el cliente no acepta la bandeja.

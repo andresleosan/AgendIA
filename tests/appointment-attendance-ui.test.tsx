@@ -73,10 +73,60 @@ function outcomeEvent(status: 'completed' | 'no_show') {
 function outcomeHistory(status: 'completed' | 'no_show') {
   return { appointment: recordedOutcome(status), events: [outcomeEvent(status)], nextBeforeRevision: null };
 }
+function withdrawalHistory() {
+  const first = outcomeEvent('completed');
+  return { appointment: withdrawn, events: [{ ...first, sequence: 2, requestId: 'demo-withdrawal', previousStatus: 'completed',
+    status: 'confirmed', reason: 'recording_error' }, first], nextBeforeRevision: null };
+}
 const patches = () => vi.mocked(apiFetch).mock.calls.filter(([, init]) => init?.method === 'PATCH');
 function withdrawalReceipt(requestId: string, appointment = withdrawn, replayed = false) {
   return { appointment, applied: { eventId: withdrawalId, requestId, revision: 2, status: 'confirmed', recordedAt: row.reservedUntilAt }, replayed };
 }
+it('refreshes expanded history once after withdrawing without repeating the write', async () => {
+  let savedWithdrawal = false;
+  vi.mocked(apiFetch).mockImplementation(async (_path, init) => {
+    if (!init?.method) return savedWithdrawal ? withdrawalHistory() : outcomeHistory('completed');
+    savedWithdrawal = true;
+    return withdrawalReceipt(JSON.parse(String(init.body)).requestId);
+  });
+  await mount(recordedOutcome('completed'));
+  await click('Corregir resultado'); await openHistory();
+  await click('Retirar resultado'); await click('Confirmar retiro');
+  expect(text(tree!.root)).toContain('Revisión 2 · De Atendida a Pendiente de registrar');
+  expect(patches()).toHaveLength(1);
+  expect(apiFetch).toHaveBeenCalledTimes(3);
+});
+it('discards stale history on a newer dashboard revision and waits for manual retry after a failed refresh', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(outcomeHistory('completed')).mockRejectedValueOnce(new Error('No disponible'))
+    .mockResolvedValueOnce(withdrawalHistory());
+  await mount(recordedOutcome('completed')); await openHistory();
+  expect(text(tree!.root)).toContain('Revisión 1');
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props(withdrawn))));
+  expect(text(tree!.root)).not.toContain('Revisión 1');
+  expect(text(tree!.root)).toContain('No disponible');
+  expect(apiFetch).toHaveBeenCalledTimes(2);
+  await click('Actualizar historial');
+  expect(text(tree!.root)).toContain('Revisión 2 · De Atendida a Pendiente de registrar');
+  expect(apiFetch).toHaveBeenCalledTimes(3);
+});
+it('keeps a verified withdrawal over stale dashboard copies when recording the next result', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(withdrawalHistory()).mockRejectedValueOnce(new Error('lost'));
+  await mount(recordedOutcome('completed')); await openHistory();
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props(recordedOutcome('completed')))));
+  await click('No asistió'); await click('Confirmar resultado');
+  expect(patches()).toHaveLength(1);
+  expect(JSON.parse(String(patches()[0][1]?.body))).toMatchObject({ expectedStatus: 'confirmed', expectedRevision: 2, status: 'no_show' });
+});
+it('invalidates a closed history on correction without reading again until it is reopened', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(outcomeHistory('completed')).mockResolvedValueOnce(withdrawalHistory());
+  await mount(recordedOutcome('completed')); await openHistory();
+  await act(async () => tree!.root.findByProps({ 'aria-label': 'Historial de resultados' }).props.onToggle({ currentTarget: { open: false } }));
+  await act(async () => tree!.update(createElement(AppointmentAttendanceControls, props(withdrawn))));
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  await openHistory();
+  expect(apiFetch).toHaveBeenCalledTimes(2);
+  expect(text(tree!.root)).toContain('Revisión 2 · De Atendida a Pendiente de registrar');
+});
 it.each(['completed', 'no_show'] as const)('withdraws %s only after checking history and reviewing the current revision', async status => {
   vi.mocked(apiFetch).mockImplementation(async (_path, init) => init?.method
     ? withdrawalReceipt(JSON.parse(String(init.body)).requestId) : outcomeHistory(status));

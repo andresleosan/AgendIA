@@ -83,17 +83,29 @@ it.each(['catalog', 'schedule', 'policy'] as const)('owner D1 revalidates a conc
   expect((await db.collection('businesses').doc(business.id).collection('bookingLocks').get()).size).toBe(0);
 }, 60000);
 
-it('owner D1 preserves real attendance and representation decisions over stale proposals', async () => {
+it('owner D1 preserves attendance and never reopens a withdrawn result for rescheduling', async () => {
   await seedOwnerRescheduleScenario(db); const prepared = await proposal();
   vi.mocked(Date.now).mockReturnValue(original.reservedUntilAt);
   await updateAppointmentAttendance(owner, business.id, original.id, { requestId: 'demo-attendance', expectedRevision: 0, expectedRescheduleRevision: 0, expectedStatus: 'confirmed', status: 'completed' }, secondDb);
   await expect(confirmOwnerReschedule(owner, business.id, prepared.id, db)).rejects.toMatchObject({ status: 409 });
   expect((await sourceRef().get()).data()).toMatchObject({ status: 'completed', attendance: { revision: 1 } });
-  vi.mocked(Date.now).mockReturnValue(now); await seedOwnerRescheduleScenario(db);
-  const second = await proposal(db, 'demo-representation');
+  await updateAppointmentAttendance(owner, business.id, original.id, { requestId: 'demo-withdraw-attendance', expectedRevision: 1,
+    expectedRescheduleRevision: 0, expectedStatus: 'completed', status: 'confirmed', correctionReason: 'recording_error' }, secondDb);
+  await expect(readOwnerRescheduleSource(owner, business.id, original.id, db))
+    .resolves.toMatchObject({ eligible: false, reason: 'source_started', appointment: { status: 'confirmed', attendance: { revision: 2 } } });
+  await expect(confirmOwnerReschedule(owner, business.id, prepared.id, db)).rejects.toMatchObject({ status: 409 });
+  // Simulate a partial restore. The appointment cannot be reused while its history still exists.
+  await sourceRef().set(original);
+  await expect(readOwnerRescheduleSource(owner, business.id, original.id, db))
+    .rejects.toMatchObject({ status: 503, code: 'ATTENDANCE_RECORD_UNVERIFIABLE' });
+}, 60000);
+
+it('owner D1 preserves representation decisions over stale proposals', async () => {
+  await seedOwnerRescheduleScenario(db);
+  const prepared = await proposal(db, 'demo-representation');
   await sourceRef().set({ ...original, beneficiary: { kind: 'represented_minor', displayName: 'Persona sintética', representativeRole: 'parent' }, representationReview: { revision: 0, status: 'declared', reviewedBy: null, reviewedAt: null } });
   await updateRepresentationReview(owner, business.id, original.id, { expectedRevision: 0, status: 'reviewed' }, secondDb);
-  await expect(confirmOwnerReschedule(owner, business.id, second.id, db)).rejects.toMatchObject({ status: 409 });
+  await expect(confirmOwnerReschedule(owner, business.id, prepared.id, db)).rejects.toMatchObject({ status: 409 });
   expect((await sourceRef().get()).data()).toMatchObject({ representationReview: { revision: 1, status: 'reviewed' } });
 }, 60000);
 

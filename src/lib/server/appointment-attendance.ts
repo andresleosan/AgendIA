@@ -56,25 +56,36 @@ function metadata(appointment: Appointment) {
   try { return readAttendanceMetadata(appointment); } catch { throw unverifiable(); }
 }
 
-/** Private head verification is shared with the history reader and composed writers. */
+// Use the same bounded, indexed history for review and mutation. A valid event
+// referenced by the appointment can still be older than the latest recorded one.
+async function readVerifiedWindow(tx: Transaction, db: Database, businessId: string, appointment: Appointment, beforeRevision?: number) {
+  const attendance = metadata(appointment);
+  let query = db.collection('businesses').doc(businessId).collection('attendanceEvents').where('appointmentId', '==', appointment.id);
+  if (beforeRevision !== undefined) query = query.where('sequence', '<', beforeRevision);
+  const page = await tx.get(query.orderBy('sequence', 'desc').limit(21));
+  const upperRevision = beforeRevision === undefined ? attendance?.revision ?? 0 : beforeRevision - 1;
+  // Include the lookahead in validation even when only 20 rows will be rendered.
+  if (page.docs.length !== Math.min(21, upperRevision)) throw unverifiable();
+  const events = page.docs.map((snapshot, index) => {
+    const event = verifiedEvent(snapshot.data(), snapshot.id, businessId, appointment.id);
+    if (event.sequence !== upperRevision - index || !matchesOccurrence(event, appointment)) throw unverifiable();
+    return event;
+  });
+  if (beforeRevision === undefined && attendance) {
+    const head = events[0];
+    const cancelledAfterWithdrawal = head.status === 'confirmed' && appointment.status === 'cancelled_by_owner';
+    if (appointment.type !== 'appointment' || page.docs[0].id !== attendance.lastEventId
+      || (head.status !== appointment.status && !cancelledAfterWithdrawal)) throw unverifiable();
+  }
+  for (let index = 1; index < events.length; index++) if (events[index - 1].previousStatus !== events[index].status) throw unverifiable();
+  return events;
+}
+
+/** Private head verification is shared with composed writers. */
 export async function readVerifiedAttendanceHead(tx: Transaction, db: Database, businessId: string, appointment: Appointment): Promise<AppointmentAttendanceEvent | null> {
   if (!documentIdSchema.safeParse(businessId).success || !documentIdSchema.safeParse(appointment.id).success || appointment.tenantId !== businessId) throw unverifiable();
-  const attendance = metadata(appointment);
-  if (!attendance) return null;
-  const snapshot = await tx.get(db.collection('businesses').doc(businessId).collection('attendanceEvents').doc(attendance.lastEventId));
-  const head = verifiedEvent(snapshot.data(), attendance.lastEventId, businessId, appointment.id);
-  // An owner may cancel after withdrawing a result. Cancellation preserves the attendance chain.
-  const cancelledAfterWithdrawal = head.status === 'confirmed' && appointment.status === 'cancelled_by_owner';
-  if (appointment.type !== 'appointment' || head.sequence !== attendance.revision
-    || (head.status !== appointment.status && !cancelledAfterWithdrawal) || !matchesOccurrence(head, appointment)) throw unverifiable();
-  if (head.status === 'confirmed') {
-    const latest = await tx.get(db.collection('businesses').doc(businessId).collection('attendanceEvents')
-      .where('appointmentId', '==', appointment.id).orderBy('sequence', 'desc').limit(2));
-    if (latest.docs.length !== 2 || latest.docs[0].id !== attendance.lastEventId) throw unverifiable();
-    const previous = verifiedEvent(latest.docs[1].data(), latest.docs[1].id, businessId, appointment.id);
-    if (previous.sequence !== head.sequence - 1 || previous.status !== head.previousStatus || !matchesOccurrence(previous, appointment)) throw unverifiable();
-  }
-  return head;
+  // A missing pointer must not hide earlier marks from a first result or cancellation.
+  return (await readVerifiedWindow(tx, db, businessId, appointment))[0] ?? null;
 }
 
 /** Private, read-only pages remain available without subscription or consent gates. */
@@ -88,22 +99,11 @@ export async function readAppointmentAttendanceHistory(owner: ChatActor, busines
     const business = businessDoc.data() as Business, appointment = appointmentDoc.data() as Appointment;
     assertOwner(business, owner.uid);
     if (business.id !== businessId || appointment.id !== appointmentId || appointment.tenantId !== businessId) throw unverifiable();
-    const head = await readVerifiedAttendanceHead(tx, db, businessId, appointment), revision = head?.sequence ?? 0;
-    if (beforeRevision !== undefined && beforeRevision > revision) throw new HttpError(400, 'Cursor inválido.');
-    let query = businessRef.collection('attendanceEvents').where('appointmentId', '==', appointmentId);
-    if (beforeRevision !== undefined) query = query.where('sequence', '<', beforeRevision);
-    const page = await tx.get(query.orderBy('sequence', 'desc').limit(21));
-    const upperRevision = beforeRevision === undefined ? revision : beforeRevision - 1;
-    // The lookahead is part of the verified chain: a short page cannot silently
-    // terminate a positive revision before reaching the first real event.
-    if (page.docs.length !== Math.min(21, upperRevision)) throw unverifiable();
-    const events = page.docs.map((snapshot, index) => {
-      const event = verifiedEvent(snapshot.data(), snapshot.id, businessId, appointmentId);
-      if (event.sequence !== upperRevision - index || !matchesOccurrence(event, appointment)) throw unverifiable();
-      return event;
-    });
-    if (beforeRevision === undefined && head && page.docs[0]?.id !== appointment.attendance!.lastEventId) throw unverifiable();
-    for (let index = 1; index < events.length; index++) if (events[index - 1].previousStatus !== events[index].status) throw unverifiable();
+    if (beforeRevision !== undefined) {
+      const head = await readVerifiedAttendanceHead(tx, db, businessId, appointment);
+      if (beforeRevision > (head?.sequence ?? 0)) throw new HttpError(400, 'Cursor inválido.');
+    }
+    const events = await readVerifiedWindow(tx, db, businessId, appointment, beforeRevision);
     return { appointment, events: events.slice(0, 20), nextBeforeRevision: events.length === 21 ? events[19].sequence : null };
   });
 }
@@ -130,7 +130,8 @@ export async function updateAppointmentAttendance(owner: ChatActor, businessId: 
     const business = businessDoc.data() as Business, appointment = appointmentDoc.data() as Appointment;
     assertOwner(business, owner.uid);
     if (business.id !== businessId || appointment.id !== appointmentId || appointment.tenantId !== businessId) throw unverifiable();
-    const attendance = metadata(appointment), head = await readVerifiedAttendanceHead(tx, db, businessId, appointment);
+    const head = await readVerifiedAttendanceHead(tx, db, businessId, appointment);
+    const attendance = appointment.attendance;
     const replayAfterCancellation = receiptDoc.exists && head?.status === 'confirmed' && appointment.status === 'cancelled_by_owner';
     if (appointment.type !== 'appointment' || (!replayAfterCancellation && !['confirmed', 'completed', 'no_show'].includes(appointment.status))) {
       throw new HttpError(409, 'Esta cita no admite resultados.', 'ATTENDANCE_UNSUPPORTED');
